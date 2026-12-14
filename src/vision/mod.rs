@@ -5,6 +5,7 @@ pub mod entity;
 pub mod fog;
 pub mod palette;
 pub mod shm;
+pub mod visibility;
 pub mod world;
 
 pub use camera::{
@@ -31,6 +32,7 @@ pub use shm::{
     SLOT_STRIDE, SectionMapping, ShmArena, ShmArenaDescriptor, ShmError, ShmSectionRef,
     ShmSectionView, SlotMeta,
 };
+pub use visibility::VisibilityFrame;
 pub use world::{
     ChunkColumn, IngestFailure, IngestOutcome, IngestReport, SectionSlot, WorldMirror,
 };

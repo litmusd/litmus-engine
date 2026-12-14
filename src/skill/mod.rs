@@ -1,0 +1,75 @@
+//! Deterministic execution above atomic actions. Skills see personal observations only.
+
+use crate::action::{ActionFailure, TickContext};
+use crate::control::BotActionBuilder;
+use crate::nav::{BlockPos, PathStep};
+use crate::vision::VisibilityFrame;
+
+pub struct SkillContext<'a> {
+    pub tick: TickContext<'a>,
+    pub visibility: &'a VisibilityFrame,
+}
+
+impl SkillContext<'_> {
+    /// Admission check for a walking goal, not a per-step visibility requirement.
+    /// `feet` is the air cell above the supporting surface, not the hit voxel.
+    pub fn admit_walk_target(&self, feet: BlockPos) -> Result<(), SkillRejection> {
+        if !self.visibility.is_current(self.tick.state) {
+            return Err(SkillRejection::MissingObservation);
+        }
+        if feet.y == i32::MIN || feet.y == i32::MAX {
+            return Err(SkillRejection::InvalidTarget);
+        }
+        if !self.visibility.is_top_visible(feet.offset(0, -1, 0)) {
+            return Err(SkillRejection::TargetNotVisible);
+        }
+        if !self.tick.fog.is_standable(feet.x, feet.y, feet.z) {
+            return Err(SkillRejection::TargetNotStandable);
+        }
+        Ok(())
+    }
+}
+
+/// Rejection happens before any inputs are emitted or actions started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillRejection {
+    MissingObservation,
+    InvalidTarget,
+    TargetNotVisible,
+    TargetNotStandable,
+    UnsupportedStep(PathStep),
+    DisallowedStep(PathStep),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillFailure {
+    ActionFailed(ActionFailure),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterruptReason {
+    DamageTaken,
+    LowAir,
+    InLava,
+    Death,
+    DimensionChanged,
+    ControllerStop,
+    ServerDisconnected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillStatus {
+    Running,
+    Completed,
+    Failed(SkillFailure),
+    Cancelled,
+    Interrupted(InterruptReason),
+}
+
+/// Advance once per server tick. Terminal calls are idempotent: return the original
+/// outcome without writing any more controls, even if a different stop arrives.
+pub trait Skill {
+    fn tick(&mut self, ctx: &SkillContext<'_>, out: &mut BotActionBuilder) -> SkillStatus;
+    fn cancel(&mut self, out: &mut BotActionBuilder) -> SkillStatus;
+    fn interrupt(&mut self, reason: InterruptReason, out: &mut BotActionBuilder) -> SkillStatus;
+}
