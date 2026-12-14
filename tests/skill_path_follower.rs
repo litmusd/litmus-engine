@@ -1,13 +1,34 @@
 use litmus_engine::action::{ActionFailure, TickContext};
 use litmus_engine::control::BotActionBuilder;
 use litmus_engine::ipc::proto::v1::{BotActionFrame, BotTickState, HeldActionMode};
+use litmus_engine::nav::InvalidReason;
 use litmus_engine::nav::{
     BlockPos, GaitPolicy, MoveProfile, NavPlanner, PathStep, PlanResult, UnknownPolicy,
 };
 use litmus_engine::skill::{
     InterruptReason, PathFollower, Skill, SkillContext, SkillFailure, SkillRejection, SkillStatus,
 };
-use litmus_engine::vision::{FogOfWar, VisibilityFrame};
+use litmus_engine::vision::{FogOfWar, NavCell, VisibilityFrame};
+
+fn terrain(step: PathStep) -> FogOfWar {
+    let mut fog = FogOfWar::new();
+    for pos in [START, NEXT] {
+        for y in 60..=66 {
+            fog.set(pos.x, y, pos.z, NavCell::Passable);
+        }
+    }
+    fog.set(START.x, 63, START.z, NavCell::Solid);
+    let end = step.end_pos();
+    match step {
+        PathStep::ClimbTo { .. } => fog.set(0, 64, 0, NavCell::Climbable),
+        PathStep::SwimTo { .. } => {
+            fog.set(0, 64, 0, NavCell::Water);
+            fog.set(end.x, end.y, end.z, NavCell::Water);
+        }
+        _ => fog.set(end.x, end.y - 1, end.z, NavCell::Solid),
+    }
+    fog
+}
 
 const START: BlockPos = BlockPos::new(0, 64, 0);
 const NEXT: BlockPos = START.offset(0, 0, 1);
@@ -135,7 +156,6 @@ fn rejects_entire_path_if_even_a_later_step_is_unsupported_or_disabled() {
 
 #[test]
 fn vertical_and_water_steps_issue_their_own_controls_and_finish() {
-    let fog = FogOfWar::new();
     let mut profile = walking();
     profile.allow_water = true;
     for step in [
@@ -154,6 +174,7 @@ fn vertical_and_water_steps_issue_their_own_controls_and_finish() {
         },
     ] {
         let mut follower = PathFollower::new(START, vec![step], &profile).unwrap();
+        let fog = terrain(step);
         let mut bot = state(START);
         bot.yaw = 47.0;
         bot.in_water = matches!(step, PathStep::SwimTo { .. });
@@ -178,8 +199,8 @@ fn vertical_and_water_steps_issue_their_own_controls_and_finish() {
 
 #[test]
 fn drop_keeps_steering_while_still_on_the_takeoff_ledge() {
-    let fog = FogOfWar::new();
     let target = NEXT.offset(0, -1, 0);
+    let fog = terrain(PathStep::FallTo { target });
     let mut follower =
         PathFollower::new(START, vec![PathStep::FallTo { target }], &walking()).unwrap();
     let mut bot = state(START);
@@ -194,7 +215,7 @@ fn drop_keeps_steering_while_still_on_the_takeoff_ledge() {
 
 #[test]
 fn does_not_advance_while_airborne_or_on_the_wrong_floor() {
-    let fog = FogOfWar::new();
+    let fog = terrain(WALK);
     let mut bot = state(NEXT);
     bot.on_ground = false;
     let mut follower = PathFollower::new(START, vec![WALK], &walking()).unwrap();
@@ -216,6 +237,7 @@ fn does_not_advance_while_airborne_or_on_the_wrong_floor() {
         ),
     ] {
         let mut follower = PathFollower::new(START, vec![step], &walking()).unwrap();
+        let fog = terrain(step);
         bot.on_ground = true;
         bot.y = height;
         let (status, frame) = tick(&mut follower, &bot, &fog);
@@ -230,7 +252,7 @@ fn does_not_advance_while_airborne_or_on_the_wrong_floor() {
 
 #[test]
 fn stuck_action_preserves_its_counters_and_never_restarts() {
-    let fog = FogOfWar::new();
+    let fog = terrain(WALK);
     let mut follower = PathFollower::new(START, vec![WALK], &walking()).unwrap();
     let mut bot = state(START);
     let expected = SkillStatus::Failed(SkillFailure::ActionFailed(ActionFailure::Stuck));
@@ -251,8 +273,82 @@ fn stuck_action_preserves_its_counters_and_never_restarts() {
 }
 
 #[test]
+fn invalidation_stops_before_issuing_input_and_reports_the_step() {
+    for (y, cell, reason) in [
+        (63, NavCell::Passable, InvalidReason::MissingSupport),
+        (65, NavCell::Solid, InvalidReason::BodyBlocked),
+        (64, NavCell::Hazard, InvalidReason::BodyBlocked),
+        (65, NavCell::Unknown, InvalidReason::BodyBlocked),
+    ] {
+        let mut fog = terrain(WALK);
+        let mut follower = PathFollower::new(START, vec![WALK], &walking()).unwrap();
+        assert!(tick(&mut follower, &state(START), &fog).1.forward > 0.0);
+        fog.set(0, y, 1, cell);
+        let (status, frame) = tick(&mut follower, &state(START), &fog);
+        assert_stopped(frame);
+        assert_eq!(
+            status,
+            SkillStatus::Failed(SkillFailure::PathInvalidated {
+                index: 0,
+                step: WALK,
+                reason
+            })
+        );
+    }
+}
+
+#[test]
+fn invalid_diagonal_and_lookahead_are_checked_before_moving() {
+    let mut fog = terrain(WALK);
+    let diagonal = PathStep::MoveTo {
+        target: NEXT.offset(1, 0, 1),
+    };
+    fog.record_bot_contact(1, 64, 2, true, false, false);
+    let mut follower = PathFollower::new(START, vec![WALK, diagonal], &walking()).unwrap();
+    let (status, frame) = tick(&mut follower, &state(START), &fog);
+    assert_stopped(frame);
+    assert_eq!(
+        status,
+        SkillStatus::Failed(SkillFailure::PathInvalidated {
+            index: 1,
+            step: diagonal,
+            reason: InvalidReason::CornerBlocked
+        })
+    );
+}
+
+#[test]
+fn airborne_actions_finish_landing_before_reacting_to_later_changes() {
+    for step in [
+        PathStep::StepUp {
+            target: NEXT.offset(0, 1, 0),
+        },
+        PathStep::FallTo {
+            target: NEXT.offset(0, -2, 0),
+        },
+    ] {
+        let mut fog = terrain(step);
+        let target = step.end_pos().offset(0, 0, 1);
+        fog.record_bot_contact(target.x, target.y, target.z, true, false, false);
+        let mut follower =
+            PathFollower::new(START, vec![step, PathStep::MoveTo { target }], &walking()).unwrap();
+        let mut bot = state(START);
+        assert_eq!(tick(&mut follower, &bot, &fog).0, SkillStatus::Running);
+        bot.on_ground = false;
+        fog.set(0, 63, 0, NavCell::Passable);
+        fog.set(target.x, target.y, target.z, NavCell::Solid);
+        assert_eq!(tick(&mut follower, &bot, &fog).0, SkillStatus::Running);
+        fog.set(0, step.end_pos().y - 1, 1, NavCell::Hazard);
+        assert!(matches!(
+            tick(&mut follower, &bot, &fog).0,
+            SkillStatus::Failed(SkillFailure::PathInvalidated { index: 0, .. })
+        ));
+    }
+}
+
+#[test]
 fn empty_path_and_aborted_actions_stop_once() {
-    let fog = FogOfWar::new();
+    let fog = terrain(WALK);
     let bot = state(START);
     let mut empty = PathFollower::new(START, vec![], &walking()).unwrap();
     let (status, frame) = tick(&mut empty, &bot, &fog);

@@ -2,6 +2,7 @@
 //!
 //! Operates strictly on [`FogOfWar`] so pathfinding never cheats with unseen blocks.
 
+use super::rules;
 use crate::nav::{BlockPos, MoveProfile, PathStep, PlanResult, UnknownPolicy, UnreachableReason};
 use crate::vision::{FogOfWar, NavCell};
 
@@ -471,12 +472,8 @@ fn collect_neighbors(
         let next = u.offset(dx, 0, dz);
 
         // Diagonal corner clearance prevents hitbox snagging on walls/fences.
-        if is_diag {
-            let c1_ok = fog.has_body_clearance(u.x + dx, u.y, u.z);
-            let c2_ok = fog.has_body_clearance(u.x, u.y, u.z + dz);
-            if !c1_ok || !c2_ok {
-                continue;
-            }
+        if !rules::corners(fog, u, next) {
+            continue;
         }
 
         let n_below = fog.get(next.x, next.y - 1, next.z);
@@ -484,7 +481,7 @@ fn collect_neighbors(
         let n_head = fog.get(next.x, next.y + 1, next.z);
 
         // 1a. Normal flat walk on known standable ground
-        if n_below.is_standable_floor() && n_feet.is_passable() && n_head.is_passable() {
+        if rules::walkable(n_below, n_feet, n_head) {
             let cost = base_cost + hazard_penalty(fog, next, profile.hazard_adjacent_penalty);
             out.push((next, cost, EdgeKind::Move, edits_used, false));
             continue;
@@ -504,11 +501,7 @@ fn collect_neighbors(
 
         // 1c. Swimming in water (cardinal or diagonal)
         if profile.allow_water
-            && (n_feet.is_water() || n_below.is_water())
-            && !n_feet.is_hazard()
-            && !n_head.is_hazard()
-            && (n_feet.is_water() || n_feet.is_passable())
-            && (n_head.is_water() || n_head.is_passable())
+            && rules::swimmable(n_feet.is_water() || n_below.is_water(), n_feet, n_head)
         {
             out.push((next, COST_SWIM, EdgeKind::Swim, edits_used, false));
             continue;
@@ -536,55 +529,26 @@ fn collect_neighbors(
             && u_head_above.is_passable()
             && n_feet.is_standable_floor()
             && fog.has_body_clearance(next.x, next.y + 1, next.z)
+            && rules::corners(fog, u.offset(0, 1, 0), next)
         {
-            let diag_up_ok = !is_diag
-                || (fog.has_body_clearance(u.x + dx, u.y + 1, u.z)
-                    && fog.has_body_clearance(u.x, u.y + 1, u.z + dz));
-            if diag_up_ok {
-                let target = next.offset(0, 1, 0);
-                let step_cost = if is_diag {
-                    COST_STEP_UP_DIAGONAL
-                } else {
-                    COST_STEP_UP_CARDINAL
-                } + hazard_penalty(fog, target, profile.hazard_adjacent_penalty);
-                out.push((target, step_cost, EdgeKind::StepUp, edits_used, false));
-                continue;
-            }
+            let target = next.offset(0, 1, 0);
+            let step_cost = if is_diag {
+                COST_STEP_UP_DIAGONAL
+            } else {
+                COST_STEP_UP_CARDINAL
+            } + hazard_penalty(fog, target, profile.hazard_adjacent_penalty);
+            out.push((target, step_cost, EdgeKind::StepUp, edits_used, false));
+            continue;
         }
 
         // 1f. Controlled drop (1..=max_drop blocks down)
-        if n_feet.is_passable() && n_head.is_passable() && n_below.is_passable() {
-            let max_drop = profile.max_drop as i32;
-            for drop in 1..=max_drop {
-                let land_y = u.y - drop;
-                let cell_at = fog.get(next.x, land_y, next.z);
-                if cell_at.is_hazard() {
-                    break;
-                }
-                if cell_at.is_water() && profile.allow_water {
-                    let target = BlockPos::new(next.x, land_y, next.z);
-                    out.push((
-                        target,
-                        COST_SWIM + (drop as u16) * 2,
-                        EdgeKind::Fall,
-                        edits_used,
-                        false,
-                    ));
-                    break;
-                }
-                if !cell_at.is_passable() {
-                    break;
-                }
-                let below_land = fog.get(next.x, land_y - 1, next.z);
-                if below_land.is_standable_floor() {
-                    let target = BlockPos::new(next.x, land_y, next.z);
-                    let cost = base_cost
-                        + (drop as u16) * 2
-                        + hazard_penalty(fog, target, profile.hazard_adjacent_penalty);
-                    out.push((target, cost, EdgeKind::Fall, edits_used, false));
-                    break;
-                }
-            }
+        if let Some((target, water)) = rules::landing(fog, next, profile) {
+            let cost = if water {
+                COST_SWIM
+            } else {
+                base_cost + hazard_penalty(fog, target, profile.hazard_adjacent_penalty)
+            } + (u.y - target.y) as u16 * 2;
+            out.push((target, cost, EdgeKind::Fall, edits_used, false));
         }
 
         // 1g. Terrain modification: EdgeBridge (cardinal only, requires standing on solid + budget)
@@ -697,16 +661,11 @@ fn collect_neighbors(
     // 3. Vertical climb (ladders/vines/scaffolding)
     if profile.allow_climb {
         let up = u.offset(0, 1, 0);
-        if (u_feet.is_climbable() || fog.get(up.x, up.y, up.z).is_climbable())
-            && fog.has_body_clearance(up.x, up.y, up.z)
-        {
+        if rules::climbable(fog, u, up) {
             out.push((up, COST_CLIMB, EdgeKind::Climb, edits_used, false));
         }
         let down = u.offset(0, -1, 0);
-        if (u_feet.is_climbable() || u_below.is_climbable())
-            && fog.get(down.x, down.y, down.z).is_passable()
-            && !fog.get(down.x, down.y - 1, down.z).is_hazard()
-        {
+        if rules::climbable(fog, u, down) {
             out.push((down, COST_CLIMB, EdgeKind::Climb, edits_used, false));
         }
     }
@@ -716,9 +675,7 @@ fn collect_neighbors(
         let up = u.offset(0, 1, 0);
         let up_feet = fog.get(up.x, up.y, up.z);
         let up_head = fog.get(up.x, up.y + 1, up.z);
-        if (up_feet.is_water() || up_feet.is_passable())
-            && (up_head.is_water() || up_head.is_passable())
-        {
+        if rules::swimmable(true, up_feet, up_head) {
             out.push((up, COST_SWIM, EdgeKind::Swim, edits_used, false));
         }
     }

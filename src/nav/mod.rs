@@ -2,6 +2,8 @@
 
 pub mod astar;
 pub mod frontier;
+pub(crate) mod rules;
+pub use rules::InvalidReason;
 
 pub use astar::NavPlanner;
 pub use frontier::find_frontiers;

@@ -6,7 +6,7 @@ pub use path_follower::PathFollower;
 
 use crate::action::{ActionFailure, TickContext};
 use crate::control::BotActionBuilder;
-use crate::nav::{BlockPos, PathStep};
+use crate::nav::{BlockPos, InvalidReason, PathStep};
 use crate::vision::VisibilityFrame;
 
 pub struct SkillContext<'a> {
@@ -47,6 +47,11 @@ pub enum SkillRejection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillFailure {
+    PathInvalidated {
+        index: usize,
+        step: PathStep,
+        reason: InvalidReason,
+    },
     ActionFailed(ActionFailure),
 }
 

@@ -5,7 +5,9 @@ use crate::action::{
     Action, ActionStatus, BasicAction, Climb, DropDown, JumpUp, MoveStraight, Swim, emit_clean_stop,
 };
 use crate::control::BotActionBuilder;
-use crate::nav::{BlockPos, GaitPolicy, MoveProfile, PathStep, UnknownPolicy};
+use crate::nav::{
+    BlockPos, GaitPolicy, InvalidReason, MoveProfile, PathStep, UnknownPolicy, rules,
+};
 
 /// Internal execution primitive for an already admitted and planned path. Completion
 /// means only that the supplied steps ran out (including for a partial or empty path).
@@ -13,7 +15,9 @@ use crate::nav::{BlockPos, GaitPolicy, MoveProfile, PathStep, UnknownPolicy};
 pub struct PathFollower {
     steps: Vec<PathStep>,
     cursor: usize,
-    gait: GaitPolicy,
+    from: BlockPos,
+    profile: MoveProfile,
+    lookahead: usize,
     active: Option<BasicAction>,
     status: SkillStatus,
 }
@@ -31,7 +35,7 @@ impl PathFollower {
     }
 
     /// Reject unsupported or disabled maneuvers before starting even the first step.
-    /// Terrain legality belongs to the planner, not this static capability check.
+    /// Terrain legality is checked against fresh personal fog on each tick.
     pub fn new(
         start: BlockPos,
         steps: Vec<PathStep>,
@@ -56,7 +60,9 @@ impl PathFollower {
         Ok(Self {
             steps,
             cursor: 0,
-            gait: profile.gait,
+            from: start,
+            profile: *profile,
+            lookahead: 3,
             active: None,
             status: SkillStatus::Running,
         })
@@ -64,6 +70,52 @@ impl PathFollower {
 
     pub fn completed_steps(&self) -> usize {
         self.cursor
+    }
+
+    pub fn steps(&self) -> &[PathStep] {
+        &self.steps
+    }
+
+    /// Includes the active step, which is never skipped.
+    pub fn with_lookahead(mut self, count: usize) -> Self {
+        self.lookahead = count.max(1);
+        self
+    }
+
+    fn validate(&self, ctx: &SkillContext<'_>) -> Result<(), SkillFailure> {
+        let mut from = self.from;
+        let actual = ctx.tick.feet_block();
+        for (offset, &step) in self.steps[self.cursor..]
+            .iter()
+            .take(self.lookahead)
+            .enumerate()
+        {
+            let to = step.end_pos();
+            let committed = offset == 0
+                && self.active.is_some()
+                && !ctx.tick.state.on_ground
+                && !ctx.tick.state.in_water
+                && matches!(step, PathStep::StepUp { .. } | PathStep::FallTo { .. });
+            // During a diagonal maneuver either side cell can briefly contain the feet.
+            let on_segment = (from.x.min(to.x)..=from.x.max(to.x)).contains(&actual.x)
+                && (from.z.min(to.z)..=from.z.max(to.z)).contains(&actual.z);
+            let result = if offset == 0 && !on_segment {
+                Err(InvalidReason::OffRoute)
+            } else {
+                rules::validate(ctx.tick.fog, from, step, &self.profile, committed)
+            };
+            result.map_err(|reason| SkillFailure::PathInvalidated {
+                index: self.cursor + offset,
+                step,
+                reason,
+            })?;
+            // Don't abandon a valid landing because a later step has changed.
+            if committed {
+                break;
+            }
+            from = to;
+        }
+        Ok(())
     }
 
     fn stop(&mut self, status: SkillStatus, out: &mut BotActionBuilder) -> SkillStatus {
@@ -87,11 +139,16 @@ impl Skill for PathFollower {
         let Some(&step) = self.steps.get(self.cursor) else {
             return self.stop(SkillStatus::Completed, out);
         };
+        if let Err(failure) = self.validate(ctx) {
+            return self.stop(SkillStatus::Failed(failure), out);
+        }
         let action = self.active.get_or_insert_with(|| match step {
             PathStep::MoveTo { target } => {
-                BasicAction::MoveStraight(MoveStraight::to_block(target, self.gait))
+                BasicAction::MoveStraight(MoveStraight::to_block(target, self.profile.gait))
             }
-            PathStep::StepUp { target } => BasicAction::JumpUp(JumpUp::new(target, self.gait)),
+            PathStep::StepUp { target } => {
+                BasicAction::JumpUp(JumpUp::new(target, self.profile.gait))
+            }
             PathStep::FallTo { target } => BasicAction::DropDown(DropDown::new(target)),
             PathStep::ClimbTo { target } => BasicAction::Climb(Climb::new(target)),
             PathStep::SwimTo { target } => BasicAction::Swim(Swim::new(target)),
@@ -103,6 +160,7 @@ impl Skill for PathFollower {
             ActionStatus::Running => {}
             ActionStatus::Succeeded => {
                 self.active = None;
+                self.from = step.end_pos();
                 self.cursor += 1;
                 if self.cursor == self.steps.len() {
                     self.status = SkillStatus::Completed;
