@@ -58,13 +58,21 @@ impl Action for MoveStraight {
         let pos = ctx.pos();
         let dist = (self.target[0] - pos[0]).hypot(self.target[2] - pos[2]);
 
-        if dist <= self.tolerance {
-            emit_clean_stop(out);
-            return ActionStatus::Succeeded;
-        }
         if self.ticks > self.max_ticks {
             emit_clean_stop(out);
             return ActionStatus::Failed(ActionFailure::Timeout);
+        }
+        if dist <= self.tolerance {
+            emit_clean_stop(out);
+            // Do not advance a flat path while passing over its waypoint in midair.
+            if !ctx.state.on_ground && !ctx.state.in_water {
+                return ActionStatus::Running;
+            }
+            return if (pos[1] - self.target[1]).abs() <= self.tolerance {
+                ActionStatus::Succeeded
+            } else {
+                ActionStatus::Failed(ActionFailure::InvalidState)
+            };
         }
 
         if dist + 0.03 < self.best_dist {
@@ -139,9 +147,13 @@ impl Action for JumpUp {
         let center = self.target.feet_center();
         let dist = (center[0] - pos[0]).hypot(center[2] - pos[2]);
 
-        if dist <= 0.35 && pos[1] >= self.target.y as f64 - 0.1 && ctx.state.on_ground {
+        if dist <= 0.35 && ctx.state.on_ground && pos[1] >= center[1] - 0.1 {
             emit_clean_stop(out);
-            return ActionStatus::Succeeded;
+            return if pos[1] <= center[1] + 0.25 {
+                ActionStatus::Succeeded
+            } else {
+                ActionStatus::Failed(ActionFailure::InvalidState)
+            };
         }
         if self.ticks > self.max_ticks {
             emit_clean_stop(out);
@@ -349,12 +361,15 @@ impl Action for DropDown {
         let center = self.target.feet_center();
         let dist = (center[0] - pos[0]).hypot(center[2] - pos[2]);
 
-        if dist <= 0.4
-            && pos[1] <= self.target.y as f64 + 0.25
-            && (ctx.state.on_ground || ctx.state.in_water)
+        // The hitbox can still overlap the takeoff ledge at this XZ distance.
+        if dist <= 0.4 && pos[1] <= center[1] + 0.25 && (ctx.state.on_ground || ctx.state.in_water)
         {
             emit_clean_stop(out);
-            return ActionStatus::Succeeded;
+            return if pos[1] >= center[1] - 0.25 {
+                ActionStatus::Succeeded
+            } else {
+                ActionStatus::Failed(ActionFailure::InvalidState)
+            };
         }
         if self.ticks > self.max_ticks {
             emit_clean_stop(out);
@@ -414,7 +429,8 @@ impl Action for Climb {
             return ActionStatus::Failed(ActionFailure::Timeout);
         }
 
-        let yaw = horizontal_yaw_to(pos, center);
+        // A vertical climb has no horizontal bearing, but still needs a pitch.
+        let yaw = horizontal_yaw_to(pos, center).unwrap_or(ctx.state.yaw);
         let ascending = dy > 0.1;
         apply_move_and_look(
             out,
@@ -425,7 +441,7 @@ impl Action for Climb {
                 sprint: false,
                 jump: ascending,
             },
-            yaw,
+            Some(yaw),
             if ascending { -30.0 } else { 30.0 },
         );
         ActionStatus::Running
@@ -472,7 +488,8 @@ impl Action for Swim {
         apply_move_and_look(
             out,
             MovementInput {
-                forward: 1.0,
+                // A* also emits vertical SwimTo steps. Don't swim past the target column.
+                forward: if horiz > 0.15 { 1.0 } else { 0.0 },
                 strafe: 0.0,
                 sneak: false,
                 sprint: false,

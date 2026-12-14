@@ -1,5 +1,9 @@
 //! Deterministic execution above atomic actions. Skills see personal observations only.
 
+mod path_follower;
+
+pub use path_follower::PathFollower;
+
 use crate::action::{ActionFailure, TickContext};
 use crate::control::BotActionBuilder;
 use crate::nav::{BlockPos, PathStep};
