@@ -1,6 +1,9 @@
 //! Deterministic execution above atomic actions. Skills see personal observations only.
 
+mod move_to;
 mod path_follower;
+
+pub use move_to::{MoveTo, MoveToPhase, MoveToProgress, MoveToRequest};
 
 pub use path_follower::PathFollower;
 
@@ -39,6 +42,7 @@ impl SkillContext<'_> {
 pub enum SkillRejection {
     MissingObservation,
     InvalidTarget,
+    InvalidPolicy,
     TargetNotVisible,
     TargetNotStandable,
     UnsupportedStep(PathStep),
@@ -53,6 +57,12 @@ pub enum SkillFailure {
         reason: InvalidReason,
     },
     ActionFailed(ActionFailure),
+    NoReachablePath(crate::nav::UnreachableReason),
+    DestinationBlocked,
+    ReplanLimitExceeded,
+    NoProgress,
+    Timeout,
+    InvalidPlan(SkillRejection),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

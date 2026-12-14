@@ -172,6 +172,19 @@ impl NavPlanner {
         arrival_radius: u32,
         profile: &MoveProfile,
     ) -> PlanResult {
+        self.plan_avoiding(fog, start, goal, arrival_radius, profile, None)
+    }
+
+    /// Recovery can exclude a failed first move without writing fictitious terrain to fog.
+    pub(crate) fn plan_avoiding(
+        &mut self,
+        fog: &FogOfWar,
+        start: BlockPos,
+        goal: BlockPos,
+        arrival_radius: u32,
+        profile: &MoveProfile,
+        avoid_first: Option<BlockPos>,
+    ) -> PlanResult {
         if within_arrival(start, goal, arrival_radius) {
             return PlanResult::Complete {
                 steps: Vec::new(),
@@ -270,6 +283,9 @@ impl NavPlanner {
             );
 
             for &(v_pos, edge_cost, edge_kind, next_edits, stepped_unknown) in &neighbors {
+                if u_idx == start_idx && Some(v_pos) == avoid_first {
+                    continue;
+                }
                 let Some(v_idx) = encode_local(v_pos, origin) else {
                     hit_budget_or_bounds = true;
                     continue;
@@ -384,7 +400,7 @@ impl NavPlanner {
 }
 
 #[inline(always)]
-fn within_arrival(pos: BlockPos, goal: BlockPos, radius: u32) -> bool {
+pub(crate) fn within_arrival(pos: BlockPos, goal: BlockPos, radius: u32) -> bool {
     if radius == 0 {
         pos == goal
     } else {
