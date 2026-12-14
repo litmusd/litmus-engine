@@ -1,6 +1,6 @@
 # Manual navigation check
 
-This live debug mode exercises current visibility, skill admission and fixed-path following (1.1–1.3). It does not run an LLM or automatically replan. The offline `--demo` remains a free camera.
+This live debug mode compares fixed-path validation (1.4) with dynamic `MoveTo` (1.5). Both use only personal fog. No LLM is required. The offline `--demo` remains a free camera.
 
 From `litmus-engine`, set `LITMUS_AUTH_TOKEN` in the environment and use a running SHM-enabled server. Replace the socket path and bot name. Use an interactive terminal (120 columns × 35 rows for the full view).
 
@@ -12,7 +12,12 @@ cargo run --release --example vision_preview -- --socket /path/to/litmus.sock --
 2. Press **T** on the top face of a floor block 4–6 blocks away. The HUD gives the hit and the intended feet position, one block higher. A side face, missing headroom or a hidden floor cannot authorize movement.
 3. Press **Y** to preview a single strict A* search. **Tab** toggles a north-up 17×17 personal-fog inset at feet height. `B` bot, `T` target, `.` standable, `?` unknown, `#` obstacle, `~` water, `!` hazard. Route: `*` walk, `^` ascend, `v` drop, `H` climb. If the HUD says `Unreachable`, inspect `?` gaps, look around, face the goal again and retry **Y**.
 4. Release manual inputs and turn off toggles. **Enter** arms the displayed path. The next advancing observation rechecks the goal. Changing the starting block invalidates a preview. A `PARTIAL` path ends at its frontier, not necessarily at the goal. Watch progress, current/next steps and the last navigation controls. After execution starts, the goal need not stay in view.
-5. **Backspace** stops the follower; movement or look controls take over manually. If terrain changes, stop and plan again. **P** pauses/resumes the server and **]** requests a single step (Carpet; affects everyone on that server). Resume before quitting with **Q**.
+5. **B** after **T** runs dynamic `MoveTo` instead. **Y** is optional: B calculates a fresh route on the next advancing observation. The HUD and map follow each replacement route. Try revealing an obstruction with a known detour. **Enter** stops and reports the invalid step; **B** stops, then replans on the next tick. Unseen changes cannot be detected until observed.
+6. **Backspace** stops either mode; movement or look controls take over manually. **P** pauses/resumes the server and **]** requests a single step (Carpet; affects everyone on that server). Resume before quitting with **Q**.
+
+## Execution notes (1.4–1.5)
+
+Fixed and dynamic runs check the current step and two upcoming steps, deferring later checks during a committed jump/drop. Dynamic defaults: 4,000 A* expansions per search, three recovery replans, 100 ticks without completing a step and 600 ticks overall. Productive partial segments continue separately. The HUD reports recovery count, remaining ticks, continuation count and the last failure. Frozen observations do not advance the clock. External emergency handling is outside these stages.
 
 ## Verification
 

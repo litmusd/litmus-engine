@@ -1,10 +1,12 @@
-//! Live preview only: explicit selection, one plan per request, one fixed-path run.
+//! Live preview: compare a validated fixed path with a goal-driven MoveTo.
 
 use litmus_engine::action::TickContext;
 use litmus_engine::control::BotActionBuilder;
 use litmus_engine::ipc::proto::v1::{BotActionFrame, BotTickState, PaletteSync};
 use litmus_engine::nav::{BlockPos, GaitPolicy, NavPlanner, PathStep, PlanResult};
-use litmus_engine::skill::{PathFollower, Skill, SkillContext, SkillStatus};
+use litmus_engine::skill::{
+    MoveTo, MoveToRequest, PathFollower, Skill, SkillContext, SkillFailure, SkillStatus,
+};
 use litmus_engine::vision::{
     BlockFace, FogOfWar, FogRayVisitor, HitGrid, NavPalette, VisibilityFrame,
 };
@@ -14,6 +16,7 @@ pub enum Command {
     Select,
     Plan,
     Execute,
+    Dynamic,
     Cancel,
     ToggleMap,
 }
@@ -51,6 +54,20 @@ pub struct Preview {
     pub description: String,
 }
 
+enum Run {
+    Fixed(Box<PathFollower>),
+    Dynamic(Box<MoveTo>),
+}
+
+fn failure_label(reason: SkillFailure) -> String {
+    match reason {
+        SkillFailure::PathInvalidated { index, reason, .. } => {
+            format!("step {}: {reason:?}", index + 1)
+        }
+        other => format!("{other:?}"),
+    }
+}
+
 #[derive(Default)]
 pub struct Navigation {
     pub fog: FogOfWar,
@@ -61,8 +78,9 @@ pub struct Navigation {
     pub state: Option<Box<BotTickState>>,
     pub target: Option<BlockPos>,
     pub preview: Option<Preview>,
-    armed: bool,
-    follower: Option<PathFollower>,
+    armed: Option<Command>,
+    run: Option<Run>,
+    paused_ticks: u64,
     pub message: String,
     pub show_map: bool,
     pub output: Option<BotActionFrame>,
@@ -99,13 +117,26 @@ impl Navigation {
     }
 
     pub fn active(&self) -> bool {
-        self.armed || self.follower.is_some()
+        self.armed.is_some() || self.run.is_some()
+    }
+
+    fn follower(&self) -> Option<&PathFollower> {
+        match self.run.as_ref()? {
+            Run::Fixed(f) => Some(f),
+            Run::Dynamic(m) => m.follower(),
+        }
     }
 
     pub fn cursor(&self) -> usize {
-        self.follower
-            .as_ref()
-            .map_or(0, PathFollower::completed_steps)
+        self.follower().map_or(0, PathFollower::completed_steps)
+    }
+
+    pub fn route(&self) -> &[PathStep] {
+        if let Some(f) = self.follower() {
+            f.steps()
+        } else {
+            self.preview.as_ref().map_or(&[], |p| &p.steps)
+        }
     }
 
     pub fn admission(&self, target: BlockPos) -> Result<(), String> {
@@ -121,7 +152,7 @@ impl Navigation {
         .map_err(|e| format!("Rejected: {e:?}"))
     }
 
-    /// Manual controls win over Enter, including when both arrive in one input batch.
+    /// Manual controls win over both modes, even in the same input batch.
     pub fn input(
         &mut self,
         manual: bool,
@@ -134,8 +165,8 @@ impl Navigation {
             None
         };
         for cmd in commands {
-            if manual && matches!(cmd, Command::Execute) {
-                self.message = "Release manual controls and turn off toggles before Enter".into();
+            if manual && matches!(cmd, Command::Execute | Command::Dynamic) {
+                self.message = "Release manual controls and turn off toggles before running".into();
             } else if let Some(frame) = self.command(cmd, grid) {
                 stop = Some(frame);
             }
@@ -161,11 +192,11 @@ impl Navigation {
                     self.target = Some(goal);
                     self.admission(goal)
                         .err()
-                        .unwrap_or_else(|| "Selected | Y: plan".into())
+                        .unwrap_or_else(|| "Selected | Y: preview | B: dynamic".into())
                 };
             }
-            Command::Plan | Command::Execute => {
-                if matches!(cmd, Command::Plan) {
+            Command::Plan | Command::Execute | Command::Dynamic => {
+                if matches!(cmd, Command::Plan | Command::Dynamic) {
                     self.preview = None;
                 }
                 self.message = self.prepare(cmd).unwrap_or_else(|err| err);
@@ -178,11 +209,11 @@ impl Navigation {
         let target = self.target.ok_or("Press T to select a floor")?;
         self.admission(target)?;
         let start = feet(self.state.as_ref().unwrap());
-        if matches!(cmd, Command::Execute) {
-            if self.preview.is_none() {
+        if matches!(cmd, Command::Execute | Command::Dynamic) {
+            if matches!(cmd, Command::Execute) && self.preview.is_none() {
                 return Err("Press Y to preview first".into());
             }
-            self.armed = true;
+            self.armed = Some(cmd);
             return Ok("Armed: waiting for next server tick".into());
         }
         let profile = PathFollower::walking_profile(GaitPolicy::Walk);
@@ -208,16 +239,19 @@ impl Navigation {
             partial,
             description,
         });
-        Ok("Preview | Enter: execute".into())
+        Ok("Preview | Enter: fixed | B: dynamic".into())
     }
 
     pub fn cancel(&mut self, reason: &str) -> Option<BotActionFrame> {
-        self.armed = false;
+        self.armed = None;
         self.preview = None;
         self.message = reason.into();
-        let stop = self.follower.take().map(|mut follower| {
+        let stop = self.run.take().map(|mut run| {
             let mut out = BotActionBuilder::new(self.state.as_ref().unwrap().bot_id);
-            follower.cancel(&mut out);
+            match &mut run {
+                Run::Fixed(f) => f.cancel(&mut out),
+                Run::Dynamic(m) => m.cancel(&mut out),
+            };
             out.build()
         });
         self.output.clone_from(&stop);
@@ -245,48 +279,86 @@ impl Navigation {
             state.in_water,
             state.in_lava,
         );
+        if !advance && let Some(old) = &self.state {
+            self.paused_ticks += state.server_tick.saturating_sub(old.server_tick);
+        }
         self.state = Some(state);
         if reset {
             self.target = None;
             return self.cancel("Death, respawn or dimension change: cleared selection");
         }
-        if self.follower.is_none() && self.preview.as_ref().is_some_and(|p| p.start != pos) {
+        if self.run.is_none() && self.preview.as_ref().is_some_and(|p| p.start != pos) {
             return self.cancel("Start changed: press Y to plan again");
         }
         if !advance {
             return None;
         }
-        if std::mem::take(&mut self.armed) {
-            if let Err(err) = self.admission(self.target.unwrap()) {
-                return self.cancel(&err);
-            }
-            let preview = self.preview.as_ref().unwrap();
-            let profile = PathFollower::walking_profile(GaitPolicy::Walk);
-            match PathFollower::new(pos, preview.steps.clone(), &profile) {
-                Ok(follower) => self.follower = Some(follower),
-                Err(err) => return self.cancel(&format!("Rejected: {err:?}")),
-            }
-        }
-        let follower = self.follower.as_mut()?;
         let state = self.state.as_ref().unwrap();
         let ctx = SkillContext {
             tick: TickContext::new(state, &self.fog),
             visibility: &self.visibility,
         };
-        let mut out = BotActionBuilder::new(state.bot_id);
-        let status = follower.tick(&ctx, &mut out);
-        let preview = self.preview.as_ref().unwrap();
-        self.message = match status {
-            SkillStatus::Running => "Following".into(),
-            SkillStatus::Completed if preview.partial => {
-                "Partial path ended; goal not confirmed".into()
+        if let Some(mode) = self.armed.take() {
+            if let Err(err) = self.admission(self.target.unwrap()) {
+                return self.cancel(&err);
             }
-            SkillStatus::Completed if Some(pos) == self.target => "Arrived".into(),
-            SkillStatus::Completed => "Path ended away from goal".into(),
-            other => format!("{other:?}"),
+            self.paused_ticks = 0;
+            let run = if matches!(mode, Command::Dynamic) {
+                MoveTo::start(MoveToRequest::walking(self.target.unwrap()), &ctx)
+                    .map(|m| Run::Dynamic(Box::new(m)))
+            } else {
+                let preview = self.preview.as_ref().unwrap();
+                let profile = PathFollower::walking_profile(GaitPolicy::Walk);
+                PathFollower::new(pos, preview.steps.clone(), &profile)
+                    .map(|f| Run::Fixed(Box::new(f)))
+            };
+            match run {
+                Ok(run) => self.run = Some(run),
+                Err(err) => return self.cancel(&format!("Rejected: {err:?}")),
+            }
+        }
+        let mut out = BotActionBuilder::new(state.bot_id);
+        let status = match self.run.as_mut()? {
+            Run::Fixed(f) => {
+                let status = f.tick(&ctx, &mut out);
+                self.message = match status {
+                    SkillStatus::Running => "Fixed".into(),
+                    SkillStatus::Completed if self.preview.as_ref().unwrap().partial => {
+                        "Partial path ended; goal not confirmed".into()
+                    }
+                    SkillStatus::Completed if Some(pos) == self.target => "Arrived".into(),
+                    SkillStatus::Completed => "Path ended away from goal".into(),
+                    SkillStatus::Failed(reason) => {
+                        format!("Fixed stopped: {}", failure_label(reason))
+                    }
+                    other => format!("{other:?}"),
+                };
+                status
+            }
+            Run::Dynamic(m) => {
+                let status = m.tick_at(state.server_tick - self.paused_ticks, &ctx, &mut out);
+                let p = m.progress();
+                let label = match status {
+                    SkillStatus::Running => format!("{:?}", p.phase),
+                    SkillStatus::Completed => "Arrived".into(),
+                    SkillStatus::Failed(reason) => failure_label(reason),
+                    other => format!("{other:?}"),
+                };
+                self.message = format!(
+                    "Dynamic {label} | replans={} | {}t left | segments+{}",
+                    p.replans, p.remaining_ticks, p.continuations
+                );
+                if p.partial && status == SkillStatus::Running {
+                    self.message.push_str(" PARTIAL");
+                }
+                if let Some(reason) = p.last_failure {
+                    self.message += &format!(" | last {}", failure_label(reason));
+                }
+                status
+            }
         };
         if status != SkillStatus::Running {
-            self.follower = None;
+            self.run = None;
             self.preview = None;
         }
         let frame = out.build();

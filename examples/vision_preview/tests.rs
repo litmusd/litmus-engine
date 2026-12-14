@@ -154,6 +154,59 @@ fn paused_ticks_do_not_consume_action_budget() {
 }
 
 #[test]
+fn enter_stops_but_b_replaces_a_blocked_route() {
+    for dynamic in [false, true] {
+        let (mut nav, grid) = preview();
+        for z in 0..=2 {
+            nav.fog.record_bot_contact(1, 64, z, true, false, false);
+        }
+        let mut input = SimInput::new(true);
+        let key = if dynamic {
+            KeyCode::Char('b')
+        } else {
+            KeyCode::Enter
+        };
+        input.handle_key(KeyEvent::new(key, KeyModifiers::NONE), Instant::now());
+        nav.input(false, input.nav_commands.drain(..), &grid);
+        assert!(nav.observe(bot(2, 0), &grid, true).unwrap().forward > 0.0);
+        nav.fog.set(0, 65, 1, NavCell::Solid);
+        let stop = nav.observe(bot(3, 0), &grid, true).unwrap();
+        assert!(stop.has_movement && stop.forward == 0.0);
+        assert!(nav.message.contains("BodyBlocked"));
+        assert_eq!(nav.active(), dynamic);
+        if dynamic {
+            assert!(nav.route().is_empty());
+            assert!(nav.observe(bot(4, 0), &grid, true).unwrap().forward > 0.0);
+            assert_eq!(nav.route()[0].end_pos().x, 1);
+            assert!(nav.message.contains("replans=1"));
+            let stop = nav.input(true, std::iter::empty(), &grid).unwrap();
+            assert_eq!(stop.forward, 0.0);
+            assert!(!nav.active());
+        }
+    }
+}
+
+#[test]
+fn dynamic_does_not_require_preview_or_spend_paused_ticks() {
+    let (mut nav, grid) = preview();
+    nav.input(
+        false,
+        [Command::Select, Command::Dynamic].into_iter(),
+        &grid,
+    );
+    assert!(nav.preview.is_none());
+    nav.observe(bot(2, 0), &grid, true);
+    assert!(nav.observe(bot(700, 0), &grid, false).is_none());
+    assert!(nav.observe(bot(701, 0), &grid, true).unwrap().forward > 0.0);
+    assert!(nav.message.contains("599t left"));
+    nav.observe(bot(702, 1), &grid, true);
+    nav.observe(bot(703, 1), &grid, true);
+    nav.observe(bot(704, 2), &grid, true);
+    assert!(nav.message.contains("Arrived"));
+    assert!(!nav.active());
+}
+
+#[test]
 fn demo_rays_feed_real_visibility_fog_and_planner() {
     let slab = build_demo_slab().unwrap();
     let arena = ShmArena::open(&slab.path).unwrap();

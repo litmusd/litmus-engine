@@ -225,7 +225,8 @@ fn print_usage() {
            Backspace / Tab   Cancel path / toggle personal fog map (live bot)\n\
            Path: * walk, ^ up, v drop, H climb. Manual movement/look cancels.\n\
            Map: B bot, T target, ? unknown, . floor, # wall, ~ water, ! hazard\n\
-           Look down nearby, then ahead to reveal a route. No automatic replanning.\n\
+           B                 Dynamic MoveTo: plan and replan to the T target (live bot)\n\
+           Look down nearby, then ahead. Enter stops on invalidation; B retries.\n\
            P / ]             Toggle tick freeze / Step 1 tick (live bot)\n\
            Q / Esc / Ctrl-C  Stop bot and quit\n\
          \n\
@@ -392,6 +393,9 @@ impl SimInput {
             }
             KeyCode::Char('y' | 'Y') if key.kind == KeyEventKind::Press => {
                 self.nav_commands.push(Command::Plan)
+            }
+            KeyCode::Char('b' | 'B') if key.kind == KeyEventKind::Press => {
+                self.nav_commands.push(Command::Dynamic)
             }
             KeyCode::Enter if key.kind == KeyEventKind::Press => {
                 self.nav_commands.push(Command::Execute)

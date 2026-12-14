@@ -96,10 +96,8 @@ fn map(nav: &Navigation, center: BlockPos) -> Vec<String> {
             cells[(p.z - center.z + R) as usize][(p.x - center.x + R) as usize] = ch;
         }
     };
-    if let Some(plan) = &nav.preview {
-        for &step in &plan.steps[nav.cursor()..] {
-            mark(step.end_pos(), step_style(step).1);
-        }
+    for &step in &nav.route()[nav.cursor()..] {
+        mark(step.end_pos(), step_style(step).1);
     }
     if let Some(target) = nav.target {
         mark(target, 'T');
@@ -142,7 +140,7 @@ impl Display {
         line(
             1,
             &format!(
-                "{}T target | Y plan | Enter run | Backspace stop | Tab map | WASD/look override | P pause | ] step | Q quit",
+                "{}T target | Y plan | Enter fixed | B dynamic | Backspace stop | Tab map | WASD/look override | P pause | ] step | Q quit",
                 if frozen { "FROZEN | " } else { "" }
             ),
         )?;
@@ -178,9 +176,13 @@ impl Display {
         line(2, &format!("Aim: {aim} | Feet target: {goal}"))?;
         let mut progress = nav.message.clone();
         if let Some(plan) = &nav.preview {
+            progress += &format!(" | {}", plan.description);
+        }
+        let route = nav.route();
+        if !route.is_empty() {
             let cursor = nav.cursor();
-            progress += &format!(" | {} | {cursor}/{}", plan.description, plan.steps.len());
-            for &step in plan.steps[cursor..].iter().take(2) {
+            progress += &format!(" | {cursor}/{}", route.len());
+            for &step in route[cursor..].iter().take(2) {
                 progress += &format!(" > {}{}", step_style(step).0, coords(step.end_pos()));
             }
         }
@@ -232,12 +234,10 @@ impl Display {
             }
             Ok(())
         };
-        if let Some(plan) = &nav.preview {
-            for &step in plan.steps[nav.cursor()..].iter().rev() {
-                if let Some(point) = project(grid, &basis, eye, step.end_pos()) {
-                    let (_, ch, color) = step_style(step);
-                    mark(point, ch, color)?;
-                }
+        for &step in route[nav.cursor()..].iter().rev() {
+            if let Some(point) = project(grid, &basis, eye, step.end_pos()) {
+                let (_, ch, color) = step_style(step);
+                mark(point, ch, color)?;
             }
         }
         if let Some(t) = nav.target
