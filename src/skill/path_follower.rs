@@ -99,7 +99,10 @@ impl PathFollower {
             // During a diagonal maneuver either side cell can briefly contain the feet.
             let on_segment = (from.x.min(to.x)..=from.x.max(to.x)).contains(&actual.x)
                 && (from.z.min(to.z)..=from.z.max(to.z)).contains(&actual.z);
-            let result = if offset == 0 && !on_segment {
+            // Ground contact between the departure and landing heights is an
+            // unexpected ledge. Do not steer horizontally on the wrong floor.
+            let wrong_floor = ctx.tick.state.on_ground && actual.y != from.y && actual.y != to.y;
+            let result = if offset == 0 && (!on_segment || wrong_floor) {
                 Err(InvalidReason::OffRoute)
             } else {
                 rules::validate(ctx.tick.fog, from, step, &self.profile, committed)

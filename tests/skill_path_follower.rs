@@ -243,11 +243,77 @@ fn does_not_advance_while_airborne_or_on_the_wrong_floor() {
         let (status, frame) = tick(&mut follower, &bot, &fog);
         assert_eq!(
             status,
-            SkillStatus::Failed(SkillFailure::ActionFailed(ActionFailure::InvalidState))
+            SkillStatus::Failed(SkillFailure::PathInvalidated {
+                index: 0,
+                step,
+                reason: InvalidReason::OffRoute,
+            })
         );
         assert_stopped(frame);
         assert_eq!(follower.completed_steps(), 0);
     }
+}
+
+#[test]
+fn losing_a_ladder_or_water_stops_the_active_maneuver() {
+    let mut profile = walking();
+    profile.allow_water = true;
+    for (step, reason) in [
+        (
+            PathStep::ClimbTo {
+                target: START.offset(0, 1, 0),
+            },
+            InvalidReason::ClimbBlocked,
+        ),
+        (
+            PathStep::SwimTo { target: NEXT },
+            InvalidReason::SwimBlocked,
+        ),
+    ] {
+        let mut fog = terrain(step);
+        let mut follower = PathFollower::new(START, vec![step], &profile).unwrap();
+        assert_eq!(
+            tick(&mut follower, &state(START), &fog).0,
+            SkillStatus::Running
+        );
+        fog.set(0, 64, 0, NavCell::Passable);
+        fog.set(0, 64, 1, NavCell::Passable);
+        let (status, frame) = tick(&mut follower, &state(START), &fog);
+        assert_stopped(frame);
+        assert_eq!(
+            status,
+            SkillStatus::Failed(SkillFailure::PathInvalidated {
+                index: 0,
+                step,
+                reason
+            })
+        );
+    }
+}
+
+#[test]
+fn landing_on_an_unexpected_ledge_stops_before_the_next_input() {
+    let step = PathStep::FallTo {
+        target: NEXT.offset(0, -3, 0),
+    };
+    let fog = terrain(step);
+    let mut follower = PathFollower::new(START, vec![step], &walking()).unwrap();
+    let mut bot = state(START);
+    assert!(tick(&mut follower, &bot, &fog).1.forward > 0.0);
+    bot.y -= 1.0;
+    bot.on_ground = false;
+    assert_eq!(tick(&mut follower, &bot, &fog).0, SkillStatus::Running);
+    bot.on_ground = true;
+    let (status, frame) = tick(&mut follower, &bot, &fog);
+    assert_stopped(frame);
+    assert_eq!(
+        status,
+        SkillStatus::Failed(SkillFailure::PathInvalidated {
+            index: 0,
+            step,
+            reason: InvalidReason::OffRoute
+        })
+    );
 }
 
 #[test]
