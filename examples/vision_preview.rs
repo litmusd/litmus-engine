@@ -11,6 +11,15 @@
 //!   # Dump a single frame to PPM (non-interactive)
 //!   cargo run --release --example vision_preview -- --demo --once --ppm /tmp/demo.ppm
 
+#[path = "vision_preview/navigation.rs"]
+mod navigation;
+#[path = "vision_preview/overlay.rs"]
+mod overlay;
+#[cfg(test)]
+#[path = "vision_preview/tests.rs"]
+mod tests;
+use navigation::{Command, Navigation};
+
 use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs::{File, OpenOptions};
@@ -39,7 +48,7 @@ use litmus_engine::vision::{
     LIGHT_PLANE_BYTES, LocalChunkGrid, MASK_PLANE_BYTES, META_STRIDE, RayHit, RetinaTable,
     SHM_MAGIC, SHM_VERSION, SLOT_STRIDE, STATE_ID_PLANE_BYTES, SectionKey, SemanticFlags, ShmArena,
     ShmArenaDescriptor, ShmSectionRef, TrackedEntity, VisibleEntity, WorldMirror, WorldRayBuffer,
-    local_index, scan_entities, scan_retina,
+    local_index, scan_entities, scan_retina, scan_retina_with_visitor,
 };
 
 const HOLD_DECAY: Duration = Duration::from_millis(220);
@@ -212,6 +221,11 @@ fn print_usage() {
            G / Shift+G       Drop 1 item / full stack (live bot)\n\
            M / N             Mount / Dismount (live bot)\n\
            V                 Respawn if dead (live bot)\n\
+           T / Y / Enter     Select floor under + / preview path / run once (live bot)\n\
+           Backspace / Tab   Cancel path / toggle personal fog map (live bot)\n\
+           Path: * walk, ^ up, v drop, H climb. Manual movement/look cancels.\n\
+           Map: B bot, T target, ? unknown, . floor, # wall, ~ water, ! hazard\n\
+           Look down nearby, then ahead to reveal a route. No automatic replanning.\n\
            P / ]             Toggle tick freeze / Step 1 tick (live bot)\n\
            Q / Esc / Ctrl-C  Stop bot and quit\n\
          \n\
@@ -334,6 +348,7 @@ struct SimInput {
     pending_respawn: bool,
     pending_toggle_freeze: bool,
     pending_step_tick: bool,
+    nav_commands: Vec<Command>,
 }
 
 impl SimInput {
@@ -372,6 +387,21 @@ impl SimInput {
         }
 
         match key.code {
+            KeyCode::Char('t' | 'T') if key.kind == KeyEventKind::Press => {
+                self.nav_commands.push(Command::Select)
+            }
+            KeyCode::Char('y' | 'Y') if key.kind == KeyEventKind::Press => {
+                self.nav_commands.push(Command::Plan)
+            }
+            KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                self.nav_commands.push(Command::Execute)
+            }
+            KeyCode::Backspace if key.kind == KeyEventKind::Press => {
+                self.nav_commands.push(Command::Cancel)
+            }
+            KeyCode::Tab if key.kind == KeyEventKind::Press => {
+                self.nav_commands.push(Command::ToggleMap)
+            }
             KeyCode::Char('w' | 'W') => {
                 if is_release {
                     self.w.on_release();
@@ -702,41 +732,49 @@ fn render_ascii(
     raw_mode: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    const RAMP: &[u8] = b"@%#*+=-:. ";
     let eol = if raw_mode { "\r\n" } else { "\n" };
-    let w = grid.width();
-    let h = grid.height();
-    for y in (0..h).step_by(2) {
-        let row = grid.row(y);
-        for (x, hit) in row[..w].iter().enumerate() {
-            let terrain_dist = if hit.hit { hit.dist } else { f32::INFINITY };
-            let nx = (x as f32 + 0.5) / w as f32;
-            let ny = (y as f32 + 0.5) / h as f32;
-            let entity_glyph = entities.iter().find_map(|e| {
-                let [x0, y0, x1, y1] = e.screen_bbox;
-                let front_dist = (e.distance - 0.5 * e.width).max(0.0);
-                (nx >= x0 && nx <= x1 && ny >= y0 && ny <= y1 && front_dist <= terrain_dist)
-                    .then(|| entity_ascii(e.category))
-            });
-            let ch = if let Some(glyph) = entity_glyph {
-                glyph
-            } else if !hit.hit {
-                ' '
-            } else if hit.mask.is_hazardous() {
-                'L'
-            } else if hit.mask.is_liquid() {
-                '~'
-            } else if hit.mask.is_interactable() {
-                'C'
-            } else {
-                let norm = (hit.dist / max_dist.max(1.0)).clamp(0.0, 0.999);
-                RAMP[(norm * (RAMP.len() - 1) as f32) as usize] as char
-            };
-            write!(out, "{ch}")?;
+    for y in (0..grid.height()).step_by(2) {
+        for x in 0..grid.width() {
+            write!(out, "{}", ascii_pixel(grid, entities, max_dist, x, y))?;
         }
         write!(out, "{eol}")?;
     }
     Ok(())
+}
+
+fn ascii_pixel(
+    grid: &HitGrid,
+    entities: &[VisibleEntity],
+    max_dist: f32,
+    x: usize,
+    y: usize,
+) -> char {
+    const RAMP: &[u8] = b"@%#*+=-:. ";
+    let (w, h) = (grid.width(), grid.height());
+    let hit = grid.get(x, y);
+    let terrain_dist = if hit.hit { hit.dist } else { f32::INFINITY };
+    let nx = (x as f32 + 0.5) / w as f32;
+    let ny = (y as f32 + 0.5) / h as f32;
+    let entity_glyph = entities.iter().find_map(|e| {
+        let [x0, y0, x1, y1] = e.screen_bbox;
+        let front_dist = (e.distance - 0.5 * e.width).max(0.0);
+        (nx >= x0 && nx <= x1 && ny >= y0 && ny <= y1 && front_dist <= terrain_dist)
+            .then(|| entity_ascii(e.category))
+    });
+    if let Some(glyph) = entity_glyph {
+        glyph
+    } else if !hit.hit {
+        ' '
+    } else if hit.mask.is_hazardous() {
+        'L'
+    } else if hit.mask.is_liquid() {
+        '~'
+    } else if hit.mask.is_interactable() {
+        'C'
+    } else {
+        let norm = (hit.dist / max_dist.max(1.0)).clamp(0.0, 0.999);
+        RAMP[(norm * (RAMP.len() - 1) as f32) as usize] as char
+    }
 }
 
 fn write_ppm(
@@ -814,6 +852,17 @@ fn is_timeout_err(err: &ClientError) -> bool {
     )
 }
 
+// A tick-control RPC waits for the server thread, often longer than our 20 ms input poll.
+fn control_tick(
+    client: &mut LitmusClient,
+    mode: v1::TickMode,
+) -> Result<v1::TickControlResponse, ClientError> {
+    client.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let reply = client.control_tick(mode, u32::from(mode == v1::TickMode::Step));
+    client.set_read_timeout(Some(Duration::from_millis(20)))?;
+    reply
+}
+
 fn send_stop_all(client: &mut LitmusClient, bot_id: u32) {
     let _ = client.send_action(
         BotActionBuilder::new(bot_id)
@@ -834,7 +883,11 @@ fn format_bot_event(ev: &v1::BotEvent) -> String {
         Ok(v1::BotEventType::BotEventContainerOpened) => format!("open(#{})", ev.container_id),
         Ok(v1::BotEventType::BotEventContainerClosed) => format!("close(#{})", ev.container_id),
         Ok(v1::BotEventType::BotEventActionResult) => {
-            format!("act({}:{})", ev.source, if ev.success { "ok" } else { "err" })
+            format!(
+                "act({}:{})",
+                ev.source,
+                if ev.success { "ok" } else { "err" }
+            )
         }
         Err(_) => format!("ev({})", ev.r#type),
     }
@@ -907,6 +960,25 @@ fn run_live_bot_view(cfg: &CliArgs, socket_path: &Path) -> Result<(), Box<dyn st
     }
 
     let interactive = !cfg.once && io::stdin().is_terminal() && io::stdout().is_terminal();
+    // Also release sticky controls on input/render errors, not only explicit quit.
+    let result = live_loop(cfg, &mut client, &target, &arena, dim_ids, interactive);
+    if interactive {
+        send_stop_all(&mut client, target.bot_id);
+    }
+    if cfg.despawn_on_exit {
+        let _ = client.despawn_bot(target.bot_id, "vision_preview exit");
+    }
+    result
+}
+
+fn live_loop(
+    cfg: &CliArgs,
+    client: &mut LitmusClient,
+    target: &v1::BotSummary,
+    arena: &ShmArena,
+    mut dim_ids: HashMap<String, u32>,
+    interactive: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let term_guard = if interactive {
         Some(TerminalGuard::enter()?)
     } else {
@@ -918,7 +990,7 @@ fn run_live_bot_view(cfg: &CliArgs, socket_path: &Path) -> Result<(), Box<dyn st
     }
 
     let mut mirror = WorldMirror::new();
-    mirror.sync_from_arena(&arena);
+    mirror.sync_from_arena(arena);
     let mut entity_mirror = EntityMirror::new();
     let mut visible_entities: Vec<VisibleEntity> = Vec::new();
     let mut rgb_buf: Vec<[u8; 3]> = Vec::new();
@@ -933,9 +1005,11 @@ fn run_live_bot_view(cfg: &CliArgs, socket_path: &Path) -> Result<(), Box<dyn st
             | SemanticFlags::INTERACTABLE.bits(),
     );
 
+    let mut nav = Navigation::default();
+    let mut display = overlay::Display::default();
     let mut last_sent_axes = (0.0f32, 0.0f32, false, false, false);
     let mut last_action_send = Instant::now();
-    let mut tick_frozen = false;
+    let mut gate = navigation::TickGate::default();
     let mut last_event_note = String::new();
     let stdout = io::stdout();
 
@@ -943,29 +1017,23 @@ fn run_live_bot_view(cfg: &CliArgs, socket_path: &Path) -> Result<(), Box<dyn st
         if interactive {
             input.poll_events()?;
             if input.quit {
-                send_stop_all(&mut client, target.bot_id);
-                if cfg.despawn_on_exit {
-                    let _ = client.despawn_bot(target.bot_id, "vision_preview exit");
-                }
                 break;
             }
 
+            let redraw = !input.nav_commands.is_empty()
+                || input.pending_toggle_freeze
+                || input.pending_step_tick;
             if std::mem::take(&mut input.pending_toggle_freeze) {
-                let next_mode = if tick_frozen {
+                let next_mode = if gate.frozen {
                     v1::TickMode::Realtime
                 } else {
                     v1::TickMode::Frozen
                 };
-                if let Ok(resp) = client.control_tick(next_mode, 0) {
-                    tick_frozen = resp.frozen;
+                match control_tick(client, next_mode) {
+                    Ok(resp) => gate.update(resp.frozen, None),
+                    Err(err) => nav.message = format!("Pause failed: {err}"),
                 }
             }
-            if std::mem::take(&mut input.pending_step_tick)
-                && let Ok(resp) = client.control_tick(v1::TickMode::Step, 1)
-            {
-                tick_frozen = resp.frozen;
-            }
-
             let axes = input.snapshot_axes();
             let (dyaw, dpitch) = input.take_look_delta();
             let attack_once = std::mem::take(&mut input.pending_attack);
@@ -1033,31 +1101,48 @@ fn run_live_bot_view(cfg: &CliArgs, socket_path: &Path) -> Result<(), Box<dyn st
                 builder = builder.respawn();
             }
 
+            let manual = !builder.is_empty()
+                || axes != (0.0, 0.0, false, false, false)
+                || input.continuous_attack
+                || input.continuous_use;
+            let takeover = manual && nav.active();
+            if let Some(stop) = nav.input(manual, input.nav_commands.drain(..), &hit_grid) {
+                client.send_action(stop)?;
+            }
             if !builder.is_empty() {
                 client.send_action(builder)?;
                 last_sent_axes = axes;
                 last_action_send = Instant::now();
+            }
+            if std::mem::take(&mut input.pending_step_tick) {
+                match control_tick(client, v1::TickMode::Step) {
+                    Ok(resp) => gate.update(resp.frozen, Some(resp.current_tick)),
+                    Err(err) => nav.message = format!("Step failed: {err}"),
+                }
+            }
+            if redraw || takeover {
+                display.draw(
+                    &nav,
+                    &hit_grid,
+                    &visible_entities,
+                    cfg.max_dist,
+                    cfg.ascii,
+                    gate.frozen,
+                )?;
             }
         }
 
         let push = match client.next_push() {
             Ok(p) => p,
             Err(err) if is_timeout_err(&err) => continue,
-            Err(err) => {
-                if interactive {
-                    send_stop_all(&mut client, target.bot_id);
-                    if cfg.despawn_on_exit {
-                        let _ = client.despawn_bot(target.bot_id, "vision_preview error");
-                    }
-                }
-                return Err(err.into());
-            }
+            Err(err) => return Err(err.into()),
         };
 
         match push {
+            ServerPush::PaletteSync(sync) => nav.sync_palette(sync),
             ServerPush::ShmSectionBatch(batch) => {
                 let refs: Vec<ShmSectionRef> = batch.sections.iter().map(Into::into).collect();
-                mirror.ingest_shm_batch(&arena, &refs);
+                mirror.ingest_shm_batch(arena, &refs);
             }
             ServerPush::EntitySnapshot(batch) => {
                 entity_mirror.ingest_batch(&batch);
@@ -1070,15 +1155,22 @@ fn run_live_bot_view(cfg: &CliArgs, socket_path: &Path) -> Result<(), Box<dyn st
                 }
             }
             ServerPush::BotTickState(state) => {
-                if state.bot_id != target.bot_id {
+                if state.bot_id != target.bot_id
+                    || nav
+                        .state
+                        .as_ref()
+                        .is_some_and(|old| state.server_tick <= old.server_tick)
+                {
                     continue;
                 }
                 let next_dim_id = dim_ids.len() as u32;
-                let dim_id = *dim_ids.entry(state.dimension.clone()).or_insert(next_dim_id);
+                let dim_id = *dim_ids
+                    .entry(state.dimension.clone())
+                    .or_insert(next_dim_id);
                 let eye_y = state.y as f32 + bot_eye_height(&state.pose, state.is_sneaking);
                 let origin = [state.x as f32, eye_y, state.z as f32];
 
-                let grid = LocalChunkGrid::snapshot(&mirror, &arena, dim_id, origin[0], origin[2]);
+                let grid = LocalChunkGrid::snapshot(&mirror, arena, dim_id, origin[0], origin[2]);
                 let basis = CameraBasis::from_mc_degrees(state.yaw, state.pitch);
                 let entity_params = EntityVisionParams {
                     max_dist: cfg.max_dist,
@@ -1086,16 +1178,17 @@ fn run_live_bot_view(cfg: &CliArgs, socket_path: &Path) -> Result<(), Box<dyn st
                     ..Default::default()
                 };
                 let t0 = Instant::now();
-                scan_retina(
+                scan_retina_with_visitor(
                     &grid,
                     origin,
                     state.yaw,
                     state.pitch,
                     cfg.max_dist,
-                    hit_mask,
+                    SemanticFlags::from_bits(hit_mask.bits() | SemanticFlags::CLIMBABLE.bits()),
                     &table,
                     &mut ray_buf,
                     &mut hit_grid,
+                    &mut nav.visitor(&state),
                 );
                 scan_entities(
                     entity_mirror.entities_in(&state.dimension),
@@ -1109,58 +1202,76 @@ fn run_live_bot_view(cfg: &CliArgs, socket_path: &Path) -> Result<(), Box<dyn st
                 let hit_count = hit_grid.as_slice().iter().filter(|h| h.hit).count();
                 let entity_hud = format_entity_hud(&visible_entities);
 
-                let mut out = BufWriter::new(stdout.lock());
-                let eol = if interactive { "\r\n" } else { "\n" };
-                if interactive {
-                    execute!(out, MoveTo(0, 0))?;
-                }
-                write!(
-                    out,
-                    "bot={} (#{}) | dim={} tick={} | eye=({:.2}, {:.2}, {:.2}) yaw={:.1}° pitch={:.1}° | chunks={} hits={}/{} | {} | scan={} µs\x1b[K{eol}",
+                display.header = format!(
+                    "{} #{} | tick={} | eye=({:.2},{:.2},{:.2}) yaw={:.1} pitch={:.1} | {} | chunks={} hits={}/{} | {} | scan={} us",
                     target.name,
                     target.bot_id,
-                    state.dimension,
                     state.server_tick,
                     origin[0],
                     origin[1],
                     origin[2],
                     state.yaw,
                     state.pitch,
+                    state.dimension,
                     mirror.chunk_count(),
                     hit_count,
                     table.len(),
                     entity_hud,
                     elapsed_us
-                )?;
+                );
                 if interactive {
-                    let freeze_tag = if tick_frozen { " | FROZEN" } else { "" };
-                    let event_tag = if last_event_note.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" | ev={last_event_note}")
-                    };
-                    write!(
-                        out,
-                        "[WASD] Move [Space] Jump [Shift/C] Sneak [R] Sprint [IJKL] Look [F/E] Atk/Use [Z/U] Hold [1-9] Slot [X] Swap [G] Drop [M/N] Ride [V] Respawn [P/]] Tick [Q] Quit | [{}]{freeze_tag}{event_tag}\x1b[K{eol}",
-                        input.status_badge()
-                    )?;
-                }
-                if cfg.ascii {
-                    render_ascii(&hit_grid, &visible_entities, cfg.max_dist, interactive, &mut out)?;
-                } else {
-                    render_ansi_halfblock(
+                    display.header = format!(
+                        "[{}] {} | {}",
+                        input.status_badge(),
+                        display.header,
+                        last_event_note
+                    );
+                    let advance = gate.advance(state.server_tick);
+                    if let Some(frame) = nav.observe(state, &hit_grid, advance) {
+                        client.send_action(frame)?;
+                    }
+                    if !cfg.ascii {
+                        compose_frame_rgb(
+                            &hit_grid,
+                            &visible_entities,
+                            cfg.max_dist,
+                            &mut display.rgb,
+                        );
+                    }
+                    display.draw(
+                        &nav,
                         &hit_grid,
                         &visible_entities,
                         cfg.max_dist,
-                        interactive,
-                        &mut rgb_buf,
-                        &mut out,
+                        cfg.ascii,
+                        gate.frozen,
                     )?;
+                } else {
+                    let mut out = BufWriter::new(stdout.lock());
+                    writeln!(out, "{}", display.header)?;
+                    if cfg.ascii {
+                        render_ascii(&hit_grid, &visible_entities, cfg.max_dist, false, &mut out)?;
+                    } else {
+                        render_ansi_halfblock(
+                            &hit_grid,
+                            &visible_entities,
+                            cfg.max_dist,
+                            false,
+                            &mut rgb_buf,
+                            &mut out,
+                        )?;
+                    }
+                    out.flush()?;
                 }
-                out.flush()?;
 
                 if let Some(ppm_path) = &cfg.ppm_path {
-                    write_ppm(ppm_path, &hit_grid, &visible_entities, cfg.max_dist, cfg.scale)?;
+                    write_ppm(
+                        ppm_path,
+                        &hit_grid,
+                        &visible_entities,
+                        cfg.max_dist,
+                        cfg.scale,
+                    )?;
                     if !interactive {
                         eprintln!(
                             "wrote {} ({}x{})",
@@ -1172,9 +1283,6 @@ fn run_live_bot_view(cfg: &CliArgs, socket_path: &Path) -> Result<(), Box<dyn st
                 }
 
                 if cfg.once {
-                    if cfg.despawn_on_exit {
-                        let _ = client.despawn_bot(target.bot_id, "vision_preview once");
-                    }
                     break;
                 }
             }
@@ -1435,6 +1543,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             yaw = (yaw + dyaw).rem_euclid(360.0);
             pitch = (pitch + dpitch).clamp(-89.0, 89.0);
 
+            input.nav_commands.clear();
             let (fwd, strafe, up, down, sprint) = input.snapshot_axes();
             let speed = if sprint { 0.45 } else { 0.22 };
             let basis = CameraBasis::from_mc_degrees(yaw, 0.0);
@@ -1490,7 +1599,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &mut out,
             &format!(
                 "litmus-engine DDA simulator | slots={slots} | pos=({:.2}, {:.2}, {:.2}) yaw={:.1}° pitch={:.1}° | hits={}/{} | {} | scan={} µs\x1b[K",
-                pos[0], pos[1], pos[2], yaw, pitch, hit_count, table.len(), entity_hud, elapsed_us
+                pos[0],
+                pos[1],
+                pos[2],
+                yaw,
+                pitch,
+                hit_count,
+                table.len(),
+                entity_hud,
+                elapsed_us
             ),
             eol,
         )?;
@@ -1505,7 +1622,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
         }
         if cfg.ascii {
-            render_ascii(&hit_grid, &visible_entities, cfg.max_dist, interactive, &mut out)?;
+            render_ascii(
+                &hit_grid,
+                &visible_entities,
+                cfg.max_dist,
+                interactive,
+                &mut out,
+            )?;
         } else {
             render_ansi_halfblock(
                 &hit_grid,
@@ -1519,7 +1642,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.flush()?;
 
         if let Some(ppm_path) = &cfg.ppm_path {
-            write_ppm(ppm_path, &hit_grid, &visible_entities, cfg.max_dist, cfg.scale)?;
+            write_ppm(
+                ppm_path,
+                &hit_grid,
+                &visible_entities,
+                cfg.max_dist,
+                cfg.scale,
+            )?;
             if !interactive {
                 eprintln!(
                     "wrote {} ({}x{})",

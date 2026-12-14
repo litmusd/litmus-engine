@@ -1,0 +1,188 @@
+use super::*;
+use litmus_engine::nav::BlockPos;
+use litmus_engine::vision::NavCell;
+use navigation::TickGate;
+
+fn bot(tick: u64, z: i32) -> Box<v1::BotTickState> {
+    Box::new(v1::BotTickState {
+        bot_id: 7,
+        server_tick: tick,
+        x: 0.5,
+        y: 64.0,
+        z: z as f64 + 0.5,
+        is_alive: true,
+        on_ground: true,
+        ..Default::default()
+    })
+}
+
+fn floor() -> HitGrid {
+    let mut grid = HitGrid::new(4, 4);
+    grid.as_mut_slice()[10] = RayHit {
+        hit: true,
+        block_x: 0,
+        block_y: 63,
+        block_z: 2,
+        face: BlockFace::PosY,
+        ..RayHit::miss(4.0)
+    };
+    grid
+}
+
+fn preview() -> (Navigation, HitGrid) {
+    let mut nav = Navigation::default();
+    let grid = floor();
+    for z in 0..=2 {
+        nav.fog.record_bot_contact(0, 64, z, true, false, false);
+    }
+    nav.observe(bot(1, 0), &grid, true);
+    nav.input(false, [Command::Select, Command::Plan].into_iter(), &grid);
+    assert_eq!(nav.preview.as_ref().unwrap().steps.len(), 2);
+    (nav, grid)
+}
+
+#[test]
+fn key_sequence_runs_once_and_keeps_following_out_of_view() {
+    let (mut nav, grid) = preview();
+    let mut keys = SimInput::new(true);
+    for code in [
+        KeyCode::Char('t'),
+        KeyCode::Char('y'),
+        KeyCode::Tab,
+        KeyCode::Enter,
+    ] {
+        keys.handle_key(KeyEvent::new(code, KeyModifiers::NONE), Instant::now());
+    }
+    assert!(
+        nav.input(false, keys.nav_commands.drain(..), &grid)
+            .is_none()
+    );
+    assert!(nav.show_map && nav.active());
+    assert_eq!(nav.target, Some(BlockPos::new(0, 64, 2)));
+    assert!(nav.observe(bot(2, 0), &grid, true).unwrap().forward > 0.0);
+    let blank = HitGrid::new(4, 4);
+    assert_eq!(nav.observe(bot(3, 1), &blank, true).unwrap().forward, 0.0);
+    assert_eq!(nav.cursor(), 1);
+    assert!(nav.observe(bot(4, 1), &blank, true).unwrap().forward > 0.0);
+    assert_eq!(nav.observe(bot(5, 2), &blank, true).unwrap().forward, 0.0);
+    assert_eq!(nav.message, "Arrived");
+    assert!(!nav.active());
+    assert!(nav.observe(bot(6, 2), &grid, true).is_none());
+}
+
+#[test]
+fn explicit_stop_and_manual_override_preempt_movement() {
+    for manual in [true, false] {
+        let (mut nav, grid) = preview();
+        nav.input(false, [Command::Execute].into_iter(), &grid);
+        nav.observe(bot(2, 0), &grid, true);
+        let command = if manual {
+            Command::Execute
+        } else {
+            Command::Cancel
+        };
+        let frame = nav.input(manual, [command].into_iter(), &grid).unwrap();
+        assert!(frame.has_movement && frame.forward == 0.0 && !frame.jump);
+        assert!(!nav.active());
+        assert!(nav.observe(bot(3, 0), &grid, true).is_none());
+    }
+}
+
+#[test]
+fn stale_start_hidden_goal_and_wrong_dimension_invalidate_preview() {
+    let (mut nav, grid) = preview();
+    nav.observe(bot(2, 1), &grid, true);
+    assert!(nav.preview.is_none());
+    assert!(nav.message.contains("Start changed"));
+    let (mut nav, grid) = preview();
+    nav.input(false, [Command::Execute].into_iter(), &grid);
+    assert!(nav.observe(bot(2, 0), &HitGrid::new(4, 4), true).is_none());
+    assert!(nav.message.contains("TargetNotVisible"));
+    assert!(!nav.active());
+    let (mut nav, grid) = preview();
+    let mut changed = bot(2, 0);
+    changed.dimension = "another".into();
+    let _ = nav.visitor(&changed);
+    nav.observe(changed, &grid, true);
+    assert!(nav.target.is_none() && nav.preview.is_none());
+    assert_eq!(nav.fog.get(0, 63, 2), NavCell::Unknown);
+}
+
+#[test]
+fn rejects_wall_and_reports_unknown_corridor_without_replanning() {
+    let (mut nav, mut grid) = preview();
+    grid.as_mut_slice()[10].face = BlockFace::NegZ;
+    nav.input(false, [Command::Select].into_iter(), &grid);
+    assert!(nav.target.is_none() && nav.preview.is_none());
+    let grid = floor();
+    nav.fog.set(0, 63, 1, NavCell::Unknown);
+    nav.input(false, [Command::Select, Command::Plan].into_iter(), &grid);
+    assert!(nav.message.contains("Unreachable"));
+    assert!(nav.preview.is_none());
+}
+
+#[test]
+fn partial_preview_never_reports_arrival() {
+    let (mut nav, grid) = preview();
+    let plan = nav.preview.as_mut().unwrap();
+    plan.partial = true;
+    plan.steps.truncate(1);
+    nav.input(false, [Command::Execute].into_iter(), &grid);
+    nav.observe(bot(2, 0), &grid, true);
+    nav.observe(bot(3, 1), &grid, true);
+    assert!(nav.message.starts_with("Partial path ended"));
+    assert!(!nav.active());
+}
+
+#[test]
+fn paused_ticks_do_not_consume_action_budget() {
+    let (mut nav, grid) = preview();
+    nav.input(false, [Command::Execute].into_iter(), &grid);
+    let mut gate = TickGate::default();
+    gate.update(true, Some(4));
+    for n in 2..=60 {
+        let frame = nav.observe(bot(n, 0), &grid, gate.advance(n));
+        assert_eq!(frame.is_some(), n == 4);
+    }
+    gate.update(false, None);
+    assert!(
+        nav.observe(bot(61, 0), &grid, gate.advance(61))
+            .unwrap()
+            .forward
+            > 0.0
+    );
+}
+
+#[test]
+fn demo_rays_feed_real_visibility_fog_and_planner() {
+    let slab = build_demo_slab().unwrap();
+    let arena = ShmArena::open(&slab.path).unwrap();
+    let mut mirror = WorldMirror::new();
+    mirror.sync_from_arena(&arena);
+    let grid = LocalChunkGrid::snapshot(&mirror, &arena, 0, 0.5, 0.5);
+    let mut nav = Navigation::default();
+    let mut hits = HitGrid::default();
+    let table = RetinaTable::default();
+    let mut buf = WorldRayBuffer::default();
+    // Look down at the first step, then scan ahead with the real demo SHM slab.
+    for (n, pitch) in [52.0, 18.0].into_iter().enumerate() {
+        let mut state = bot(n as u64, 0);
+        state.pitch = pitch;
+        scan_retina_with_visitor(
+            &grid,
+            [0.5, 65.62, 0.5],
+            0.0,
+            pitch,
+            32.0,
+            SemanticFlags::SOLID,
+            &table,
+            &mut buf,
+            &mut hits,
+            &mut nav.visitor(&state),
+        );
+        nav.observe(state, &hits, true);
+    }
+    nav.input(false, [Command::Select, Command::Plan].into_iter(), &hits);
+    assert!(nav.preview.is_some(), "{}", nav.message);
+    assert!(!nav.preview.as_ref().unwrap().steps.is_empty());
+}
