@@ -2,9 +2,9 @@ use litmus_engine::action::{ActionFailure, TickContext};
 use litmus_engine::control::BotActionBuilder;
 use litmus_engine::ipc::proto::v1::{BotActionFrame, BotTickState};
 use litmus_engine::nav::{BlockPos, InvalidReason};
-use litmus_engine::skill::{
-    InterruptReason, MoveTo, MoveToPhase, MoveToRequest, Skill, SkillContext, SkillFailure,
-    SkillRejection, SkillStatus,
+use litmus_engine::operation::{
+    InterruptReason, MoveTo, MoveToPhase, MoveToRequest, Operation, OperationContext,
+    OperationFailure, OperationRejection, OperationStatus,
 };
 use litmus_engine::vision::{BlockFace, FogOfWar, HitGrid, NavCell, RayHit, VisibilityFrame};
 
@@ -49,8 +49,8 @@ impl Scene {
             request: MoveToRequest::walking(BlockPos::new(0, 64, length)),
         }
     }
-    fn ctx(&self) -> SkillContext<'_> {
-        SkillContext {
+    fn ctx(&self) -> OperationContext<'_> {
+        OperationContext {
             tick: TickContext::new(&self.state, &self.fog),
             visibility: &self.visible,
         }
@@ -58,22 +58,22 @@ impl Scene {
     fn start(&self) -> MoveTo {
         MoveTo::start(self.request, &self.ctx()).unwrap()
     }
-    fn tick(&mut self, skill: &mut MoveTo) -> (SkillStatus, BotActionFrame) {
+    fn tick(&mut self, operation: &mut MoveTo) -> (OperationStatus, BotActionFrame) {
         let mut out = BotActionBuilder::new(1);
-        let result = skill.tick(&self.ctx(), &mut out);
+        let result = operation.tick(&self.ctx(), &mut out);
         self.state.server_tick += 1;
         (result, out.build())
     }
     // Simulate a successful maneuver by feeding its observed endpoint back next tick.
-    fn follow(&mut self, skill: &mut MoveTo) -> SkillStatus {
+    fn follow(&mut self, operation: &mut MoveTo) -> OperationStatus {
         for _ in 0..100 {
-            let (status, frame) = self.tick(skill);
-            if status != SkillStatus::Running {
+            let (status, frame) = self.tick(operation);
+            if status != OperationStatus::Running {
                 assert!(frame.has_movement && frame.forward == 0.0);
                 return status;
             }
             if frame.forward > 0.0 {
-                let f = skill.follower().unwrap();
+                let f = operation.follower().unwrap();
                 let pos = f.steps()[f.completed_steps()].end_pos();
                 [self.state.x, self.state.y, self.state.z] = pos.feet_center();
             }
@@ -89,16 +89,16 @@ fn admission_is_strict_but_losing_sight_afterwards_is_fine() {
     bad.profile.allow_break = true;
     assert!(matches!(
         MoveTo::start(bad, &s.ctx()),
-        Err(SkillRejection::InvalidPolicy)
+        Err(OperationRejection::InvalidPolicy)
     ));
     s.request.arrival_radius = 1;
     let mut m = s.start();
     s.visible.update(&s.state, &HitGrid::default());
     assert!(matches!(
         MoveTo::start(s.request, &s.ctx()),
-        Err(SkillRejection::TargetNotVisible)
+        Err(OperationRejection::TargetNotVisible)
     ));
-    assert_eq!(s.follow(&mut m), SkillStatus::Completed);
+    assert_eq!(s.follow(&mut m), OperationStatus::Completed);
     assert_eq!(s.state.z, 4.5);
     assert_eq!(m.progress().replans, 0);
     assert!(!s.tick(&mut m).1.has_movement);
@@ -111,18 +111,18 @@ fn obstructed_path_stops_then_detours_without_touching_fog() {
     assert!(s.tick(&mut m).1.forward > 0.0);
     s.fog.set(0, 65, 2, NavCell::Solid);
     let (status, frame) = s.tick(&mut m);
-    assert_eq!(status, SkillStatus::Running);
+    assert_eq!(status, OperationStatus::Running);
     assert!(frame.has_movement && frame.forward == 0.0);
     assert_eq!(m.progress().phase, MoveToPhase::Replanning);
     assert!(matches!(
         m.progress().last_failure,
-        Some(SkillFailure::PathInvalidated {
+        Some(OperationFailure::PathInvalidated {
             index: 1,
             reason: InvalidReason::BodyBlocked,
             ..
         })
     ));
-    assert_eq!(s.follow(&mut m), SkillStatus::Completed);
+    assert_eq!(s.follow(&mut m), OperationStatus::Completed);
     assert_eq!(m.progress().replans, 1);
     assert_eq!(s.fog.get(0, 65, 2), NavCell::Solid);
 }
@@ -141,12 +141,12 @@ fn blocked_corridor_and_lost_destination_are_distinct() {
         if z == 4 {
             assert_eq!(
                 status,
-                SkillStatus::Failed(SkillFailure::DestinationBlocked)
+                OperationStatus::Failed(OperationFailure::DestinationBlocked)
             );
         } else {
             assert!(matches!(
                 status,
-                SkillStatus::Failed(SkillFailure::NoReachablePath(_))
+                OperationStatus::Failed(OperationFailure::NoReachablePath(_))
             ));
         }
     }
@@ -158,7 +158,7 @@ fn productive_partial_segments_do_not_consume_recovery_budget() {
     s.request.max_replans = 0;
     s.request.profile.max_expansions = 3;
     let mut m = s.start();
-    assert_eq!(s.follow(&mut m), SkillStatus::Completed);
+    assert_eq!(s.follow(&mut m), OperationStatus::Completed);
     assert_eq!(s.state.z, 10.5);
     assert!(m.progress().continuations >= 3);
     assert_eq!(m.progress().replans, 0);
@@ -173,11 +173,11 @@ fn stuck_recovery_avoids_the_failed_first_step() {
     }
     assert_eq!(
         m.progress().last_failure,
-        Some(SkillFailure::ActionFailed(ActionFailure::Stuck))
+        Some(OperationFailure::ActionFailed(ActionFailure::Stuck))
     );
     s.tick(&mut m);
     assert_eq!(m.follower().unwrap().steps()[0].end_pos().x, 1);
-    assert_eq!(s.follow(&mut m), SkillStatus::Completed);
+    assert_eq!(s.follow(&mut m), OperationStatus::Completed);
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn displacement_replans_from_actual_feet_and_exhausts_finite_budget() {
     s.tick(&mut m);
     assert!(matches!(
         m.progress().last_failure,
-        Some(SkillFailure::PathInvalidated {
+        Some(OperationFailure::PathInvalidated {
             reason: InvalidReason::OffRoute,
             ..
         })
@@ -200,7 +200,7 @@ fn displacement_replans_from_actual_feet_and_exhausts_finite_budget() {
     let (status, frame) = s.tick(&mut m);
     assert_eq!(
         status,
-        SkillStatus::Failed(SkillFailure::ReplanLimitExceeded)
+        OperationStatus::Failed(OperationFailure::ReplanLimitExceeded)
     );
     assert_eq!(frame.forward, 0.0);
 }
@@ -208,8 +208,8 @@ fn displacement_replans_from_actual_feet_and_exhausts_finite_budget() {
 #[test]
 fn skipped_ticks_count_toward_budgets_and_duplicates_do_not_advance() {
     for (n, reason) in [
-        (100, SkillFailure::NoProgress),
-        (600, SkillFailure::Timeout),
+        (100, OperationFailure::NoProgress),
+        (600, OperationFailure::Timeout),
     ] {
         let mut s = Scene::new(3, 0);
         let mut m = s.start();
@@ -218,7 +218,7 @@ fn skipped_ticks_count_toward_budgets_and_duplicates_do_not_advance() {
         assert!(!s.tick(&mut m).1.has_movement);
         s.state.server_tick = n;
         let (status, frame) = s.tick(&mut m);
-        assert_eq!(status, SkillStatus::Failed(reason));
+        assert_eq!(status, OperationStatus::Failed(reason));
         assert!(frame.has_movement && frame.forward == 0.0);
     }
 }
@@ -238,9 +238,9 @@ fn cancellation_and_interruption_are_terminal() {
         assert_eq!(
             status,
             if cancel {
-                SkillStatus::Cancelled
+                OperationStatus::Cancelled
             } else {
-                SkillStatus::Interrupted(InterruptReason::ControllerStop)
+                OperationStatus::Interrupted(InterruptReason::ControllerStop)
             }
         );
         assert_eq!(out.build().forward, 0.0);

@@ -5,8 +5,9 @@ use litmus_engine::nav::InvalidReason;
 use litmus_engine::nav::{
     BlockPos, GaitPolicy, MoveProfile, NavPlanner, PathStep, PlanResult, UnknownPolicy,
 };
-use litmus_engine::skill::{
-    InterruptReason, PathFollower, Skill, SkillContext, SkillFailure, SkillRejection, SkillStatus,
+use litmus_engine::operation::{
+    InterruptReason, Operation, OperationContext, OperationFailure, OperationRejection,
+    OperationStatus, PathFollower,
 };
 use litmus_engine::vision::{FogOfWar, NavCell, VisibilityFrame};
 
@@ -55,10 +56,10 @@ fn tick(
     follower: &mut PathFollower,
     state: &BotTickState,
     fog: &FogOfWar,
-) -> (SkillStatus, BotActionFrame) {
+) -> (OperationStatus, BotActionFrame) {
     let mut out = BotActionBuilder::new(state.bot_id);
     // The follower must not re-admit the goal when the camera turns away.
-    let ctx = SkillContext {
+    let ctx = OperationContext {
         tick: TickContext::new(state, fog),
         visibility: &VisibilityFrame::default(),
     };
@@ -97,7 +98,7 @@ fn consumes_real_astar_steps_in_order_without_requiring_continuous_visibility() 
     let mut follower = PathFollower::new(START, steps, &profile).unwrap();
     for (i, pos) in [START, NEXT].into_iter().enumerate() {
         let (status, frame) = tick(&mut follower, &state(pos), &fog);
-        assert_eq!(status, SkillStatus::Running);
+        assert_eq!(status, OperationStatus::Running);
         assert!(frame.sneak && frame.forward > 0.0);
         assert_eq!(follower.completed_steps(), i);
         let (status, frame) = tick(&mut follower, &state(pos.offset(0, 0, 1)), &fog);
@@ -106,14 +107,14 @@ fn consumes_real_astar_steps_in_order_without_requiring_continuous_visibility() 
         assert_eq!(
             status,
             if i == 0 {
-                SkillStatus::Running
+                OperationStatus::Running
             } else {
-                SkillStatus::Completed
+                OperationStatus::Completed
             }
         );
     }
     let mut out = BotActionBuilder::new(1);
-    assert_eq!(follower.cancel(&mut out), SkillStatus::Completed);
+    assert_eq!(follower.cancel(&mut out), OperationStatus::Completed);
     assert!(out.is_empty());
 }
 
@@ -135,7 +136,7 @@ fn rejects_entire_path_if_even_a_later_step_is_unsupported_or_disabled() {
     ] {
         assert_eq!(
             PathFollower::new(START, vec![WALK, step], &profile).unwrap_err(),
-            SkillRejection::UnsupportedStep(step)
+            OperationRejection::UnsupportedStep(step)
         );
     }
     for step in [
@@ -149,7 +150,7 @@ fn rejects_entire_path_if_even_a_later_step_is_unsupported_or_disabled() {
     ] {
         assert_eq!(
             PathFollower::new(START, vec![WALK, step], &profile).unwrap_err(),
-            SkillRejection::DisallowedStep(step)
+            OperationRejection::DisallowedStep(step)
         );
     }
 }
@@ -180,7 +181,7 @@ fn vertical_and_water_steps_issue_their_own_controls_and_finish() {
         bot.in_water = matches!(step, PathStep::SwimTo { .. });
         bot.on_ground = !bot.in_water;
         let (status, frame) = tick(&mut follower, &bot, &fog);
-        assert_eq!(status, SkillStatus::Running);
+        assert_eq!(status, OperationStatus::Running);
         assert!(frame.has_movement);
         assert_eq!(frame.jump, !matches!(step, PathStep::FallTo { .. }));
         if matches!(step, PathStep::ClimbTo { .. }) {
@@ -192,7 +193,7 @@ fn vertical_and_water_steps_issue_their_own_controls_and_finish() {
         }
         [bot.x, bot.y, bot.z] = step.end_pos().feet_center();
         let (status, frame) = tick(&mut follower, &bot, &fog);
-        assert_eq!(status, SkillStatus::Completed);
+        assert_eq!(status, OperationStatus::Completed);
         assert_stopped(frame);
     }
 }
@@ -206,10 +207,10 @@ fn drop_keeps_steering_while_still_on_the_takeoff_ledge() {
     let mut bot = state(START);
     bot.z = 1.15; // 0.35 from the target center, but still supported by the previous block.
     let (status, frame) = tick(&mut follower, &bot, &fog);
-    assert_eq!(status, SkillStatus::Running);
+    assert_eq!(status, OperationStatus::Running);
     assert!(frame.forward > 0.0);
     let (status, frame) = tick(&mut follower, &state(target), &fog);
-    assert_eq!(status, SkillStatus::Completed);
+    assert_eq!(status, OperationStatus::Completed);
     assert_stopped(frame);
 }
 
@@ -219,7 +220,7 @@ fn does_not_advance_while_airborne_or_on_the_wrong_floor() {
     let mut bot = state(NEXT);
     bot.on_ground = false;
     let mut follower = PathFollower::new(START, vec![WALK], &walking()).unwrap();
-    assert_eq!(tick(&mut follower, &bot, &fog).0, SkillStatus::Running);
+    assert_eq!(tick(&mut follower, &bot, &fog).0, OperationStatus::Running);
     assert_eq!(follower.completed_steps(), 0);
     for (step, height) in [
         (WALK, 63.0),
@@ -243,7 +244,7 @@ fn does_not_advance_while_airborne_or_on_the_wrong_floor() {
         let (status, frame) = tick(&mut follower, &bot, &fog);
         assert_eq!(
             status,
-            SkillStatus::Failed(SkillFailure::PathInvalidated {
+            OperationStatus::Failed(OperationFailure::PathInvalidated {
                 index: 0,
                 step,
                 reason: InvalidReason::OffRoute,
@@ -277,7 +278,7 @@ fn shallow_contact_does_not_mask_blocked_swims_or_unexpected_depth() {
         assert_stopped(frame);
         assert_eq!(
             status,
-            SkillStatus::Failed(SkillFailure::PathInvalidated {
+            OperationStatus::Failed(OperationFailure::PathInvalidated {
                 index: 0,
                 step,
                 reason,
@@ -306,7 +307,7 @@ fn losing_a_ladder_or_water_stops_the_active_maneuver() {
         let mut follower = PathFollower::new(START, vec![step], &profile).unwrap();
         assert_eq!(
             tick(&mut follower, &state(START), &fog).0,
-            SkillStatus::Running
+            OperationStatus::Running
         );
         fog.set(0, 64, 0, NavCell::Passable);
         fog.set(0, 64, 1, NavCell::Passable);
@@ -314,7 +315,7 @@ fn losing_a_ladder_or_water_stops_the_active_maneuver() {
         assert_stopped(frame);
         assert_eq!(
             status,
-            SkillStatus::Failed(SkillFailure::PathInvalidated {
+            OperationStatus::Failed(OperationFailure::PathInvalidated {
                 index: 0,
                 step,
                 reason
@@ -334,13 +335,13 @@ fn landing_on_an_unexpected_ledge_stops_before_the_next_input() {
     assert!(tick(&mut follower, &bot, &fog).1.forward > 0.0);
     bot.y -= 1.0;
     bot.on_ground = false;
-    assert_eq!(tick(&mut follower, &bot, &fog).0, SkillStatus::Running);
+    assert_eq!(tick(&mut follower, &bot, &fog).0, OperationStatus::Running);
     bot.on_ground = true;
     let (status, frame) = tick(&mut follower, &bot, &fog);
     assert_stopped(frame);
     assert_eq!(
         status,
-        SkillStatus::Failed(SkillFailure::PathInvalidated {
+        OperationStatus::Failed(OperationFailure::PathInvalidated {
             index: 0,
             step,
             reason: InvalidReason::OffRoute
@@ -353,12 +354,12 @@ fn stuck_action_preserves_its_counters_and_never_restarts() {
     let fog = terrain(WALK);
     let mut follower = PathFollower::new(START, vec![WALK], &walking()).unwrap();
     let mut bot = state(START);
-    let expected = SkillStatus::Failed(SkillFailure::ActionFailed(ActionFailure::Stuck));
+    let expected = OperationStatus::Failed(OperationFailure::ActionFailed(ActionFailure::Stuck));
     for n in 1..=21 {
         bot.server_tick = n;
         let (status, frame) = tick(&mut follower, &bot, &fog);
         if n < 21 {
-            assert_eq!(status, SkillStatus::Running);
+            assert_eq!(status, OperationStatus::Running);
         } else {
             assert_eq!(status, expected);
             assert_stopped(frame);
@@ -386,7 +387,7 @@ fn invalidation_stops_before_issuing_input_and_reports_the_step() {
         assert_stopped(frame);
         assert_eq!(
             status,
-            SkillStatus::Failed(SkillFailure::PathInvalidated {
+            OperationStatus::Failed(OperationFailure::PathInvalidated {
                 index: 0,
                 step: WALK,
                 reason
@@ -407,7 +408,7 @@ fn invalid_diagonal_and_lookahead_are_checked_before_moving() {
     assert_stopped(frame);
     assert_eq!(
         status,
-        SkillStatus::Failed(SkillFailure::PathInvalidated {
+        OperationStatus::Failed(OperationFailure::PathInvalidated {
             index: 1,
             step: diagonal,
             reason: InvalidReason::CornerBlocked
@@ -431,15 +432,15 @@ fn airborne_actions_finish_landing_before_reacting_to_later_changes() {
         let mut follower =
             PathFollower::new(START, vec![step, PathStep::MoveTo { target }], &walking()).unwrap();
         let mut bot = state(START);
-        assert_eq!(tick(&mut follower, &bot, &fog).0, SkillStatus::Running);
+        assert_eq!(tick(&mut follower, &bot, &fog).0, OperationStatus::Running);
         bot.on_ground = false;
         fog.set(0, 63, 0, NavCell::Passable);
         fog.set(target.x, target.y, target.z, NavCell::Solid);
-        assert_eq!(tick(&mut follower, &bot, &fog).0, SkillStatus::Running);
+        assert_eq!(tick(&mut follower, &bot, &fog).0, OperationStatus::Running);
         fog.set(0, step.end_pos().y - 1, 1, NavCell::Hazard);
         assert!(matches!(
             tick(&mut follower, &bot, &fog).0,
-            SkillStatus::Failed(SkillFailure::PathInvalidated { index: 0, .. })
+            OperationStatus::Failed(OperationFailure::PathInvalidated { index: 0, .. })
         ));
     }
 }
@@ -450,11 +451,11 @@ fn empty_path_and_aborted_actions_stop_once() {
     let bot = state(START);
     let mut empty = PathFollower::new(START, vec![], &walking()).unwrap();
     let (status, frame) = tick(&mut empty, &bot, &fog);
-    assert_eq!(status, SkillStatus::Completed);
+    assert_eq!(status, OperationStatus::Completed);
     assert_stopped(frame);
     for cancel in [false, true] {
         let mut follower = PathFollower::new(START, vec![WALK], &walking()).unwrap();
-        assert_eq!(tick(&mut follower, &bot, &fog).0, SkillStatus::Running);
+        assert_eq!(tick(&mut follower, &bot, &fog).0, OperationStatus::Running);
         let mut out = BotActionBuilder::new(1);
         let status = if cancel {
             follower.cancel(&mut out)
@@ -464,9 +465,9 @@ fn empty_path_and_aborted_actions_stop_once() {
         assert_eq!(
             status,
             if cancel {
-                SkillStatus::Cancelled
+                OperationStatus::Cancelled
             } else {
-                SkillStatus::Interrupted(InterruptReason::DamageTaken)
+                OperationStatus::Interrupted(InterruptReason::DamageTaken)
             }
         );
         assert_stopped(out.build());

@@ -1,7 +1,7 @@
 use litmus_engine::action::TickContext;
 use litmus_engine::ipc::proto::v1::BotTickState;
 use litmus_engine::nav::BlockPos;
-use litmus_engine::skill::{SkillContext, SkillRejection};
+use litmus_engine::operation::{OperationContext, OperationRejection};
 use litmus_engine::vision::{BlockFace, FogOfWar, HitGrid, NavCell, RayHit, VisibilityFrame};
 
 const FEET: BlockPos = BlockPos::new(-3, 64, 17);
@@ -22,8 +22,8 @@ fn admit(
     state: &BotTickState,
     fog: &FogOfWar,
     frame: &VisibilityFrame,
-) -> Result<(), SkillRejection> {
-    SkillContext {
+) -> Result<(), OperationRejection> {
+    OperationContext {
         tick: TickContext::new(state, fog),
         visibility: frame,
     }
@@ -60,7 +60,7 @@ fn only_a_current_top_hit_admits_a_known_floor() {
     assert!(!frame.is_visible(BlockPos::default())); // miss
     assert_eq!(
         admit(&state, &fog, &frame),
-        Err(SkillRejection::TargetNotVisible)
+        Err(OperationRejection::TargetNotVisible)
     );
 
     grid.as_mut_slice()[0] = hit(BlockFace::PosY);
@@ -72,14 +72,14 @@ fn only_a_current_top_hit_admits_a_known_floor() {
     state.server_tick += 1;
     assert_eq!(
         admit(&state, &fog, &frame),
-        Err(SkillRejection::MissingObservation)
+        Err(OperationRejection::MissingObservation)
     );
     frame.update(&state, &HitGrid::default());
     assert!(!frame.is_visible(FLOOR));
     assert!(fog.is_standable(FEET.x, FEET.y, FEET.z));
     assert_eq!(
         admit(&state, &fog, &frame),
-        Err(SkillRejection::TargetNotVisible)
+        Err(OperationRejection::TargetNotVisible)
     );
 }
 
@@ -97,13 +97,13 @@ fn visible_surface_does_not_imply_safe_occupancy() {
         fog.set(FEET.x, FEET.y + 1, FEET.z, head);
         assert_eq!(
             admit(&state, &fog, &frame),
-            Err(SkillRejection::TargetNotStandable)
+            Err(OperationRejection::TargetNotStandable)
         );
     }
     fog.set(FEET.x, FEET.y + 1, FEET.z, NavCell::Passable);
     fog.set(FLOOR.x, FLOOR.y, FLOOR.z, NavCell::Water);
     assert_eq!(
         admit(&state, &fog, &frame),
-        Err(SkillRejection::TargetNotStandable)
+        Err(OperationRejection::TargetNotStandable)
     );
 }
