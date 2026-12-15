@@ -1,6 +1,6 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume at Stage 2.7: runtime verification.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control, 2.3 integrated reflexes, 2.4 added personal perception, 2.5 migrated the live `vision_preview` to the actor and 2.6 added LookAt, Scan and Wait. The engine binary remains a placeholder. No Go backend exists yet.
+**Stage 2.7 verified offline; live checks pending.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control, 2.3 integrated reflexes, 2.4 added personal perception, 2.5 migrated the live `vision_preview` to the actor and 2.6 added LookAt, Scan and Wait. The engine binary remains a placeholder. No Go backend exists yet.
 
 ### Runtime execution note
 
@@ -11,7 +11,7 @@
 - The live preview forwards ordered events and world observations to one actor. `arm_preview` defers fixed or dynamic admission until the next advancing observation after reflex arbitration. An armed request has no execution ID. The adapter owns manual controls, selection, debug planning, HUD and IPC. Offline `--demo` is a separate free camera.
 - `OperationRequest` also supports stationary operations: LookAt (point or absolute angles), Scan (Horizon/Ground/Surroundings), Wait (1–1,200 simulated ticks). `operation_progress()` exposes progress. Successful scans return `RuntimeOutput.scan_summary` with up to 64 distinct sightings, not permanent visibility. Preview: O looks at T selection; F1–F3 scan; F4 waits 40 ticks.
 - 2.6 verification: 118 tests passed including 28 runtime and 21 preview tests. The offline slab test verified fog growth, restored orientation and bounded scan sightings. Doc tests, Clippy, release preview build and ASCII/ANSI smoke passed. Live Minecraft camera response, movement, water physics and recovery timing remain unverified here.
-- Next: check for live feedback and propose 2.7 (runtime verification) before coding.
+- 2.7: 120 tests passed, including deterministic replay and interleaved actor verification. See [runtime verification](docs/runtime_verification.md) for release measurements, scope and outstanding risks. Check for live feedback before proposing Stage 3.
 
 ## Start here in a new harness
 
@@ -22,7 +22,7 @@
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.7 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
+> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md and the runtime verification record. Check for live feedback and propose the first Stage 3 slice with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
 
 ## What we're building and why
 

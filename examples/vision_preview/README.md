@@ -41,4 +41,20 @@ Low air (≤80 in water) makes the bot rise until it leaves water or reaches 120
 
 ## Verification
 
+### Live checklist (record separately from offline tests)
+
+On a disposable test world, record the server tick, epoch, execution ID, position, progress, reflex, expected result and actual result for each case. Keep the server running normally for the timing checks; only freeze a server you can safely pause.
+
+- [ ] Complete flat, diagonal, stair and drop routes; compare fixed and dynamic runs.
+- [ ] Cross shallow and deep water to dry land; compare water enabled and disabled.
+- [ ] Reveal an obstruction with and without a known detour. Check the route never changes in response to unseen terrain.
+- [ ] Confirm O reorientation, fog growth during F2/F3, restoration on success and no restoration on manual takeover.
+- [ ] Pause F4, single-step, resume and confirm elapsed simulated duration. Cancel another wait while frozen.
+- [ ] Take over using movement and a look-only key. Check for sticky movement and repeated terminal events.
+- [ ] Observe damage during navigation and scanning, low-air recovery and timeout. Confirm no automatic resumption.
+- [ ] Observe death, respawn and a dimension change. Confirm old controls are released and cross-dimension fog is cleared.
+- [ ] Run repeated operation changes for an extended session. Note stalls, control lag or unexpected restarts.
+
+### Offline coverage
+
 `cargo test --locked --example vision_preview` covers selection, real demo raycasting through fog and A*, stale previews, partial completion, manual takeover, frozen ticks, projection and the map. `cargo test --locked --test reflex` covers priority, deduplication, surfacing, lava escape and timeout. To check the live integration, compare dry and wet routes, then observe an in-game interruption during a run: the HUD should show a single outcome and no route should resume. Live Carpet movement and timing still require manual verification.
