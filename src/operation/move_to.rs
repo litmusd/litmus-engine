@@ -1,7 +1,8 @@
 //! A single admitted walking goal, with bounded local recovery. The planner is
 //! reused for every segment; the follower never chooses a new route itself.
 use super::{
-    InterruptReason, PathFollower, Skill, SkillContext, SkillFailure, SkillRejection, SkillStatus,
+    InterruptReason, Operation, OperationContext, OperationFailure, OperationRejection,
+    OperationStatus, PathFollower,
 };
 use crate::action::{ActionFailure, emit_clean_stop};
 use crate::control::BotActionBuilder;
@@ -50,7 +51,7 @@ pub struct MoveToProgress {
     pub continuations: u32,
     pub completed_steps: usize,
     pub remaining_ticks: u64,
-    pub last_failure: Option<SkillFailure>,
+    pub last_failure: Option<OperationFailure>,
     pub partial: bool,
 }
 
@@ -58,7 +59,7 @@ pub struct MoveTo {
     request: MoveToRequest,
     planner: NavPlanner,
     follower: Option<PathFollower>,
-    status: SkillStatus,
+    status: OperationStatus,
     progress: MoveToProgress,
     started: u64,
     last_progress: u64,
@@ -67,7 +68,10 @@ pub struct MoveTo {
 }
 
 impl MoveTo {
-    pub fn start(request: MoveToRequest, ctx: &SkillContext<'_>) -> Result<Self, SkillRejection> {
+    pub fn start(
+        request: MoveToRequest,
+        ctx: &OperationContext<'_>,
+    ) -> Result<Self, OperationRejection> {
         let p = request.profile;
         if p.unknown_policy != UnknownPolicy::Blocked
             || p.allow_break
@@ -80,7 +84,7 @@ impl MoveTo {
             || request.no_progress_ticks == 0
             || request.arrival_radius > i32::MAX as u32
         {
-            return Err(SkillRejection::InvalidPolicy);
+            return Err(OperationRejection::InvalidPolicy);
         }
         ctx.admit_walk_target(request.target)?;
         let started = ctx.tick.state.server_tick;
@@ -88,7 +92,7 @@ impl MoveTo {
             request,
             planner: NavPlanner::new(),
             follower: None,
-            status: SkillStatus::Running,
+            status: OperationStatus::Running,
             progress: MoveToProgress {
                 phase: MoveToPhase::Planning,
                 replans: 0,
@@ -113,8 +117,8 @@ impl MoveTo {
         self.follower.as_ref()
     }
 
-    fn finish(&mut self, status: SkillStatus, out: &mut BotActionBuilder) -> SkillStatus {
-        if self.status == SkillStatus::Running {
+    fn finish(&mut self, status: OperationStatus, out: &mut BotActionBuilder) -> OperationStatus {
+        if self.status == OperationStatus::Running {
             if let Some(mut follower) = self.follower.take() {
                 follower.cancel(out);
             }
@@ -125,19 +129,22 @@ impl MoveTo {
         self.status
     }
 
-    fn recover(&mut self, reason: SkillFailure, out: &mut BotActionBuilder) -> SkillStatus {
+    fn recover(&mut self, reason: OperationFailure, out: &mut BotActionBuilder) -> OperationStatus {
         self.progress.last_failure = Some(reason);
         if self.progress.replans >= self.request.max_replans {
-            return self.finish(SkillStatus::Failed(SkillFailure::ReplanLimitExceeded), out);
+            return self.finish(
+                OperationStatus::Failed(OperationFailure::ReplanLimitExceeded),
+                out,
+            );
         }
         self.progress.replans += 1;
         self.progress.phase = MoveToPhase::Replanning;
         self.follower = None;
         emit_clean_stop(out);
-        SkillStatus::Running
+        OperationStatus::Running
     }
 
-    fn plan(&mut self, ctx: &SkillContext<'_>, pos: BlockPos) -> Result<(), SkillFailure> {
+    fn plan(&mut self, ctx: &OperationContext<'_>, pos: BlockPos) -> Result<(), OperationFailure> {
         let req = &self.request;
         let plan = self.planner.plan_avoiding(
             ctx.tick.fog,
@@ -151,14 +158,14 @@ impl MoveTo {
             PlanResult::Complete { steps, .. } => (steps, false),
             PlanResult::Partial { steps, .. } => (steps, true),
             PlanResult::Unreachable { reason } => {
-                return Err(SkillFailure::NoReachablePath(reason));
+                return Err(OperationFailure::NoReachablePath(reason));
             }
         };
         if steps.is_empty() {
-            return Err(SkillFailure::NoProgress);
+            return Err(OperationFailure::NoProgress);
         }
         let follower =
-            PathFollower::new(pos, steps, &req.profile).map_err(SkillFailure::InvalidPlan)?;
+            PathFollower::new(pos, steps, &req.profile).map_err(OperationFailure::InvalidPlan)?;
         self.follower = Some(follower.with_lookahead(req.lookahead));
         self.progress.phase = MoveToPhase::Following;
         self.progress.partial = partial;
@@ -170,10 +177,10 @@ impl MoveTo {
     pub fn tick_at(
         &mut self,
         now: u64,
-        ctx: &SkillContext<'_>,
+        ctx: &OperationContext<'_>,
         out: &mut BotActionBuilder,
-    ) -> SkillStatus {
-        if self.status != SkillStatus::Running
+    ) -> OperationStatus {
+        if self.status != OperationStatus::Running
             || now < self.started
             || self.last_tick.is_some_and(|last| now <= last)
         {
@@ -183,10 +190,10 @@ impl MoveTo {
         let req = self.request;
         self.progress.remaining_ticks = req.timeout_ticks.saturating_sub(now - self.started);
         if self.progress.remaining_ticks == 0 {
-            return self.finish(SkillStatus::Failed(SkillFailure::Timeout), out);
+            return self.finish(OperationStatus::Failed(OperationFailure::Timeout), out);
         }
         if now - self.last_progress >= req.no_progress_ticks {
-            return self.finish(SkillStatus::Failed(SkillFailure::NoProgress), out);
+            return self.finish(OperationStatus::Failed(OperationFailure::NoProgress), out);
         }
         let pos = ctx.tick.feet_block();
         let fog = ctx.tick.fog;
@@ -196,7 +203,7 @@ impl MoveTo {
         // Let the last maneuver settle at the waypoint, rather than stopping on
         // the leading edge of the target block (especially on narrow ledges).
         if arrived && self.follower.is_none() {
-            return self.finish(SkillStatus::Completed, out);
+            return self.finish(OperationStatus::Completed, out);
         }
         if self.follower.is_none() {
             // Do not plan from a transient midair position after displacement.
@@ -205,20 +212,23 @@ impl MoveTo {
                 && !fog.get(pos.x, pos.y, pos.z).is_climbable()
             {
                 emit_clean_stop(out);
-                return SkillStatus::Running;
+                return OperationStatus::Running;
             }
             let t = req.target;
             if req.arrival_radius == 0 && !fog.is_standable(t.x, t.y, t.z) {
-                return self.finish(SkillStatus::Failed(SkillFailure::DestinationBlocked), out);
+                return self.finish(
+                    OperationStatus::Failed(OperationFailure::DestinationBlocked),
+                    out,
+                );
             }
             let avoiding = self.avoid_first.is_some();
             if let Err(reason) = self.plan(ctx, pos) {
                 // A single blocked corridor may only be temporarily stuck. Retry the
                 // ordinary graph next tick, charging the same finite recovery budget.
-                if avoiding && matches!(reason, SkillFailure::NoReachablePath(_)) {
+                if avoiding && matches!(reason, OperationFailure::NoReachablePath(_)) {
                     return self.recover(reason, out);
                 }
-                return self.finish(SkillStatus::Failed(reason), out);
+                return self.finish(OperationStatus::Failed(reason), out);
             }
         }
         let follower = self.follower.as_mut().expect("planned segment");
@@ -229,21 +239,21 @@ impl MoveTo {
             self.last_progress = now;
         }
         match result {
-            SkillStatus::Running => SkillStatus::Running,
-            SkillStatus::Completed if arrived => self.finish(SkillStatus::Completed, out),
-            SkillStatus::Completed if self.progress.partial => {
+            OperationStatus::Running => OperationStatus::Running,
+            OperationStatus::Completed if arrived => self.finish(OperationStatus::Completed, out),
+            OperationStatus::Completed if self.progress.partial => {
                 self.progress.continuations += 1;
                 self.progress.phase = MoveToPhase::Continuing;
                 self.follower = None;
-                SkillStatus::Running
+                OperationStatus::Running
             }
             // A step can finish at an approximate position (e.g. swimming).
             // A completed path is never, by itself, proof of goal arrival.
-            SkillStatus::Completed => self.recover(SkillFailure::NoProgress, out),
-            SkillStatus::Failed(reason) => {
+            OperationStatus::Completed => self.recover(OperationFailure::NoProgress, out),
+            OperationStatus::Failed(reason) => {
                 if matches!(
                     reason,
-                    SkillFailure::ActionFailed(ActionFailure::Stuck | ActionFailure::Timeout)
+                    OperationFailure::ActionFailed(ActionFailure::Stuck | ActionFailure::Timeout)
                 ) {
                     self.avoid_first = follower.steps().get(before).map(|s| s.end_pos());
                 }
@@ -254,16 +264,20 @@ impl MoveTo {
     }
 }
 
-impl Skill for MoveTo {
-    fn tick(&mut self, ctx: &SkillContext<'_>, out: &mut BotActionBuilder) -> SkillStatus {
+impl Operation for MoveTo {
+    fn tick(&mut self, ctx: &OperationContext<'_>, out: &mut BotActionBuilder) -> OperationStatus {
         self.tick_at(ctx.tick.state.server_tick, ctx, out)
     }
 
-    fn cancel(&mut self, out: &mut BotActionBuilder) -> SkillStatus {
-        self.finish(SkillStatus::Cancelled, out)
+    fn cancel(&mut self, out: &mut BotActionBuilder) -> OperationStatus {
+        self.finish(OperationStatus::Cancelled, out)
     }
 
-    fn interrupt(&mut self, reason: InterruptReason, out: &mut BotActionBuilder) -> SkillStatus {
-        self.finish(SkillStatus::Interrupted(reason), out)
+    fn interrupt(
+        &mut self,
+        reason: InterruptReason,
+        out: &mut BotActionBuilder,
+    ) -> OperationStatus {
+        self.finish(OperationStatus::Interrupted(reason), out)
     }
 }

@@ -1,6 +1,9 @@
 //! Execute a supplied sequence. No world lookup, destination selection or replanning.
 
-use super::{InterruptReason, Skill, SkillContext, SkillFailure, SkillRejection, SkillStatus};
+use super::{
+    InterruptReason, Operation, OperationContext, OperationFailure, OperationRejection,
+    OperationStatus,
+};
 use crate::action::{
     Action, ActionStatus, BasicAction, Climb, DropDown, JumpUp, MoveStraight, Swim, emit_clean_stop,
 };
@@ -19,7 +22,7 @@ pub struct PathFollower {
     profile: MoveProfile,
     lookahead: usize,
     active: Option<BasicAction>,
-    status: SkillStatus,
+    status: OperationStatus,
 }
 
 impl PathFollower {
@@ -40,7 +43,7 @@ impl PathFollower {
         start: BlockPos,
         steps: Vec<PathStep>,
         profile: &MoveProfile,
-    ) -> Result<Self, SkillRejection> {
+    ) -> Result<Self, OperationRejection> {
         let mut from = start;
         for &step in &steps {
             let allowed = match step {
@@ -50,10 +53,10 @@ impl PathFollower {
                 }
                 PathStep::SwimTo { .. } => profile.allow_water,
                 PathStep::ClimbTo { .. } => profile.allow_climb,
-                _ => return Err(SkillRejection::UnsupportedStep(step)),
+                _ => return Err(OperationRejection::UnsupportedStep(step)),
             };
             if !allowed {
-                return Err(SkillRejection::DisallowedStep(step));
+                return Err(OperationRejection::DisallowedStep(step));
             }
             from = step.end_pos();
         }
@@ -64,7 +67,7 @@ impl PathFollower {
             profile: *profile,
             lookahead: 3,
             active: None,
-            status: SkillStatus::Running,
+            status: OperationStatus::Running,
         })
     }
 
@@ -82,7 +85,7 @@ impl PathFollower {
         self
     }
 
-    fn validate(&self, ctx: &SkillContext<'_>) -> Result<(), SkillFailure> {
+    fn validate(&self, ctx: &OperationContext<'_>) -> Result<(), OperationFailure> {
         let mut from = self.from;
         let actual = ctx.tick.feet_block();
         for (offset, &step) in self.steps[self.cursor..]
@@ -119,7 +122,7 @@ impl PathFollower {
             } else {
                 rules::validate(ctx.tick.fog, from, step, &self.profile, committed)
             };
-            result.map_err(|reason| SkillFailure::PathInvalidated {
+            result.map_err(|reason| OperationFailure::PathInvalidated {
                 index: self.cursor + offset,
                 step,
                 reason,
@@ -133,8 +136,8 @@ impl PathFollower {
         Ok(())
     }
 
-    fn stop(&mut self, status: SkillStatus, out: &mut BotActionBuilder) -> SkillStatus {
-        if self.status == SkillStatus::Running {
+    fn stop(&mut self, status: OperationStatus, out: &mut BotActionBuilder) -> OperationStatus {
+        if self.status == OperationStatus::Running {
             if let Some(mut action) = self.active.take() {
                 action.abort(out);
             } else {
@@ -146,16 +149,16 @@ impl PathFollower {
     }
 }
 
-impl Skill for PathFollower {
-    fn tick(&mut self, ctx: &SkillContext<'_>, out: &mut BotActionBuilder) -> SkillStatus {
-        if self.status != SkillStatus::Running {
+impl Operation for PathFollower {
+    fn tick(&mut self, ctx: &OperationContext<'_>, out: &mut BotActionBuilder) -> OperationStatus {
+        if self.status != OperationStatus::Running {
             return self.status;
         }
         let Some(&step) = self.steps.get(self.cursor) else {
-            return self.stop(SkillStatus::Completed, out);
+            return self.stop(OperationStatus::Completed, out);
         };
         if let Err(failure) = self.validate(ctx) {
-            return self.stop(SkillStatus::Failed(failure), out);
+            return self.stop(OperationStatus::Failed(failure), out);
         }
         let action = self.active.get_or_insert_with(|| match step {
             PathStep::MoveTo { target } => {
@@ -178,22 +181,26 @@ impl Skill for PathFollower {
                 self.from = step.end_pos();
                 self.cursor += 1;
                 if self.cursor == self.steps.len() {
-                    self.status = SkillStatus::Completed;
+                    self.status = OperationStatus::Completed;
                 }
             }
             ActionStatus::Failed(reason) => {
                 self.active = None;
-                self.status = SkillStatus::Failed(SkillFailure::ActionFailed(reason));
+                self.status = OperationStatus::Failed(OperationFailure::ActionFailed(reason));
             }
         }
         self.status
     }
 
-    fn cancel(&mut self, out: &mut BotActionBuilder) -> SkillStatus {
-        self.stop(SkillStatus::Cancelled, out)
+    fn cancel(&mut self, out: &mut BotActionBuilder) -> OperationStatus {
+        self.stop(OperationStatus::Cancelled, out)
     }
 
-    fn interrupt(&mut self, reason: InterruptReason, out: &mut BotActionBuilder) -> SkillStatus {
-        self.stop(SkillStatus::Interrupted(reason), out)
+    fn interrupt(
+        &mut self,
+        reason: InterruptReason,
+        out: &mut BotActionBuilder,
+    ) -> OperationStatus {
+        self.stop(OperationStatus::Interrupted(reason), out)
     }
 }

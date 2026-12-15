@@ -1,4 +1,4 @@
-//! Deterministic execution above atomic actions. Skills see personal observations only.
+//! Deterministic execution above atomic actions. Operations see personal observations only.
 
 mod move_to;
 mod path_follower;
@@ -12,26 +12,26 @@ use crate::control::BotActionBuilder;
 use crate::nav::{BlockPos, InvalidReason, PathStep};
 use crate::vision::VisibilityFrame;
 
-pub struct SkillContext<'a> {
+pub struct OperationContext<'a> {
     pub tick: TickContext<'a>,
     pub visibility: &'a VisibilityFrame,
 }
 
-impl SkillContext<'_> {
+impl OperationContext<'_> {
     /// Admission check for a walking goal, not a per-step visibility requirement.
     /// `feet` is the air cell above the supporting surface, not the hit voxel.
-    pub fn admit_walk_target(&self, feet: BlockPos) -> Result<(), SkillRejection> {
+    pub fn admit_walk_target(&self, feet: BlockPos) -> Result<(), OperationRejection> {
         if !self.visibility.is_current(self.tick.state) {
-            return Err(SkillRejection::MissingObservation);
+            return Err(OperationRejection::MissingObservation);
         }
         if feet.y == i32::MIN || feet.y == i32::MAX {
-            return Err(SkillRejection::InvalidTarget);
+            return Err(OperationRejection::InvalidTarget);
         }
         if !self.visibility.is_top_visible(feet.offset(0, -1, 0)) {
-            return Err(SkillRejection::TargetNotVisible);
+            return Err(OperationRejection::TargetNotVisible);
         }
         if !self.tick.fog.is_standable(feet.x, feet.y, feet.z) {
-            return Err(SkillRejection::TargetNotStandable);
+            return Err(OperationRejection::TargetNotStandable);
         }
         Ok(())
     }
@@ -39,7 +39,7 @@ impl SkillContext<'_> {
 
 /// Rejection happens before any inputs are emitted or actions started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkillRejection {
+pub enum OperationRejection {
     MissingObservation,
     InvalidTarget,
     InvalidPolicy,
@@ -50,7 +50,7 @@ pub enum SkillRejection {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkillFailure {
+pub enum OperationFailure {
     PathInvalidated {
         index: usize,
         step: PathStep,
@@ -62,7 +62,7 @@ pub enum SkillFailure {
     ReplanLimitExceeded,
     NoProgress,
     Timeout,
-    InvalidPlan(SkillRejection),
+    InvalidPlan(OperationRejection),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,18 +77,19 @@ pub enum InterruptReason {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkillStatus {
+pub enum OperationStatus {
     Running,
     Completed,
-    Failed(SkillFailure),
+    Failed(OperationFailure),
     Cancelled,
     Interrupted(InterruptReason),
 }
 
 /// Advance once per server tick. Terminal calls are idempotent: return the original
 /// outcome without writing any more controls, even if a different stop arrives.
-pub trait Skill {
-    fn tick(&mut self, ctx: &SkillContext<'_>, out: &mut BotActionBuilder) -> SkillStatus;
-    fn cancel(&mut self, out: &mut BotActionBuilder) -> SkillStatus;
-    fn interrupt(&mut self, reason: InterruptReason, out: &mut BotActionBuilder) -> SkillStatus;
+pub trait Operation {
+    fn tick(&mut self, ctx: &OperationContext<'_>, out: &mut BotActionBuilder) -> OperationStatus;
+    fn cancel(&mut self, out: &mut BotActionBuilder) -> OperationStatus;
+    fn interrupt(&mut self, reason: InterruptReason, out: &mut BotActionBuilder)
+    -> OperationStatus;
 }
