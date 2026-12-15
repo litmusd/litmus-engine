@@ -3,34 +3,23 @@ use super::execution::{
     CancelError, ControlEpoch, Execution, ExecutionId, OperationRequest, RuntimeOutput, StartError,
     StopError,
 };
+use super::perception::BotPerception;
+use super::{BotObservation, Observation, PerceptionDebug};
 use crate::action::{TickContext, emit_clean_stop};
 use crate::control::BotActionBuilder;
 use crate::ipc::proto::v1::{BotEventBatch, BotTickState};
-use crate::nav::BlockPos;
 use crate::operation::{
     InterruptReason, Operation, OperationContext, OperationRejection, OperationStatus,
 };
 use crate::reflex::{OperationKind, RecoveryOutcome, ReflexController};
-use crate::vision::{FogOfWar, HitGrid, NavCell, VisibilityFrame};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BotId(pub u32);
 
-/// Synthetic input for one bot. Hits and observed
-/// cells must come from this observation, not from unobserved world data.
-pub struct Observation<'a> {
-    pub state: Box<BotTickState>,
-    pub hits: &'a HitGrid,
-    pub cells: &'a [(BlockPos, NavCell)],
-    pub advancement: Advancement,
-}
-
 pub struct BotActor {
     id: BotId,
     clock: BotClock,
-    state: Option<Box<BotTickState>>,
-    fog: FogOfWar,
-    visibility: VisibilityFrame,
+    perception: BotPerception,
     reflex: ReflexController,
     active: Option<Execution>,
     last_execution: u64,
@@ -42,9 +31,7 @@ impl BotActor {
         Self {
             id,
             clock: BotClock::default(),
-            state: None,
-            fog: FogOfWar::new(),
-            visibility: VisibilityFrame::default(),
+            perception: BotPerception::default(),
             reflex: ReflexController::default(),
             active: None,
             last_execution: 0,
@@ -54,6 +41,23 @@ impl BotActor {
 
     pub fn id(&self) -> BotId {
         self.id
+    }
+
+    pub fn observation(&self) -> Option<BotObservation<'_>> {
+        let state = self.perception.state.as_deref()?;
+        Some(BotObservation {
+            bot_id: self.id,
+            server_tick: state.server_tick,
+            control_epoch: self.control_epoch(),
+            state,
+            active_execution: self.active_execution(),
+            active_reflex: self.active_reflex(),
+            navigation_blocked: self.navigation_blocked(),
+        })
+    }
+
+    pub fn perception_debug(&self) -> Option<PerceptionDebug<'_>> {
+        self.perception.debug()
     }
 
     pub fn control_epoch(&self) -> ControlEpoch {
@@ -75,7 +79,8 @@ impl BotActor {
 
     /// Includes exhausted recovery while the hazard persists.
     pub fn navigation_blocked(&self) -> bool {
-        self.reflex.blocks_navigation() || self.state.as_ref().is_some_and(|s| !s.is_alive)
+        self.reflex.blocks_navigation()
+            || self.perception.state.as_ref().is_some_and(|s| !s.is_alive)
     }
 
     /// Feed ordered batches before their matching (or next coalesced) observation.
@@ -99,6 +104,7 @@ impl BotActor {
             return Err(StartError::Busy);
         }
         let state = self
+            .perception
             .state
             .as_deref()
             .ok_or(StartError::Rejected(OperationRejection::MissingObservation))?;
@@ -112,8 +118,8 @@ impl BotActor {
             return Err(StartError::NavigationBlocked);
         }
         let ctx = OperationContext {
-            tick: TickContext::new(state, &self.fog),
-            visibility: &self.visibility,
+            tick: TickContext::new(state, &self.perception.fog),
+            visibility: &self.perception.visibility,
         };
         let next = self
             .last_execution
@@ -155,9 +161,7 @@ impl BotActor {
     /// Privileged lifecycle transition. The next observation establishes a new clock baseline.
     pub fn reset(&mut self) -> RuntimeOutput {
         let output = self.stop(Some(InterruptReason::ControllerStop));
-        self.state = None;
-        self.fog.clear();
-        self.visibility = VisibilityFrame::default();
+        self.perception.reset();
         self.clock = BotClock::default();
         self.reflex = ReflexController::default();
         output
@@ -179,6 +183,7 @@ impl BotActor {
                 None => active.operation.cancel(&mut out),
             };
             let state = self
+                .perception
                 .state
                 .as_ref()
                 .expect("active execution requires observation");
@@ -196,35 +201,26 @@ impl BotActor {
 
     /// Apply one observation. Never replay missed controls or mutate knowledge on stale input.
     pub fn tick(&mut self, input: Observation<'_>) -> RuntimeOutput {
-        let state = input.state;
+        self.advance(input.state, input.advancement, |p, _| {
+            p.inject(input.hits, input.cells)
+        })
+    }
+
+    fn advance(
+        &mut self,
+        state: Box<BotTickState>,
+        advancement: Advancement,
+        observe: impl FnOnce(&mut BotPerception, &BotTickState),
+    ) -> RuntimeOutput {
         if state.bot_id != self.id.0 {
             return RuntimeOutput::default();
         }
-        let Some(now) = self.clock.observe(state.server_tick, input.advancement) else {
+        let Some(now) = self.clock.observe(state.server_tick, advancement) else {
             return RuntimeOutput::default();
         };
-        if self
-            .state
-            .as_ref()
-            .is_some_and(|old| old.dimension != state.dimension)
-        {
-            self.fog.clear();
-        }
-        for &(pos, cell) in input.cells {
-            self.fog.set(pos.x, pos.y, pos.z, cell);
-        }
-        let pos = BlockPos::from_f64(state.x, state.y, state.z);
-        self.fog.record_bot_contact(
-            pos.x,
-            pos.y,
-            pos.z,
-            state.on_ground,
-            state.in_water,
-            state.in_lava,
-        );
-        self.visibility.update(&state, input.hits);
-        let state = self.state.insert(state);
-        let tick = TickContext::new(state, &self.fog);
+        self.perception.update(state, observe);
+        let state = self.perception.state.as_deref().expect("fresh observation");
+        let tick = TickContext::new(state, &self.perception.fog);
         let operation = self.active.as_mut().map(|active| {
             (
                 OperationKind::MoveTo,
@@ -254,7 +250,7 @@ impl BotActor {
         }
         if !state.is_alive
             || self.reflex.blocks_navigation()
-            || matches!(input.advancement, Advancement::Frozen)
+            || matches!(advancement, Advancement::Frozen)
         {
             return RuntimeOutput::default();
         }
@@ -263,7 +259,7 @@ impl BotActor {
         };
         let ctx = OperationContext {
             tick,
-            visibility: &self.visibility,
+            visibility: &self.perception.visibility,
         };
         let mut out = BotActionBuilder::new(self.id.0);
         let status = active

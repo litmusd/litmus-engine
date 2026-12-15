@@ -4,6 +4,7 @@ use crate::nav::BlockPos;
 use crate::operation::{MoveToRequest, OperationFailure, OperationRejection, OperationStatus};
 use crate::vision::{BlockFace, HitGrid, NavCell, RayHit};
 
+mod perception;
 mod reflex;
 
 const GOAL: BlockPos = BlockPos::new(0, 64, 2);

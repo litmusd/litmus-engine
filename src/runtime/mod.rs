@@ -2,13 +2,16 @@
 mod actor;
 mod clock;
 mod execution;
+mod observation;
+mod perception;
 
-pub use actor::{BotActor, BotId, Observation};
+pub use actor::{BotActor, BotId};
 pub use clock::Advancement;
 pub use execution::{
     CancelError, ControlEpoch, ExecutionId, OperationRequest, OperationResult, RuntimeOutput,
     StartError, StopError,
 };
+pub use observation::{BotObservation, Observation, PerceptionDebug};
 
 #[cfg(test)]
 mod tests;
