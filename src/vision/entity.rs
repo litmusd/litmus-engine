@@ -459,6 +459,22 @@ pub fn scan_entities(
     params: &EntityVisionParams,
     out: &mut Vec<VisibleEntity>,
 ) {
+    scan_entities_with_source(entities, grid, origin, basis, params, out, |_, visible| {
+        visible
+    });
+}
+
+/// Let the runtime retain source metadata alongside each visible entity without
+/// changing the previewer's projection type or copying the underlying mirror.
+pub(crate) fn scan_entities_with_source<'a, T: std::borrow::Borrow<VisibleEntity>>(
+    entities: impl IntoIterator<Item = &'a TrackedEntity>,
+    grid: &LocalChunkGrid<'_>,
+    origin: [f32; 3],
+    basis: &CameraBasis,
+    params: &EntityVisionParams,
+    out: &mut Vec<T>,
+    project: impl Fn(u64, VisibleEntity) -> T,
+) {
     out.clear();
 
     if !params.max_dist.is_finite()
@@ -548,7 +564,7 @@ pub fn scan_entities(
         let v = (cam_y / proj_z) * inv_tan_y;
         let screen_pos = [0.5 * (u + 1.0), 0.5 * (1.0 - v)];
 
-        out.push(VisibleEntity {
+        let visible = VisibleEntity {
             entity_id: entity.entity_id,
             entity_type: entity.entity_type.clone(),
             category: entity.category,
@@ -564,10 +580,11 @@ pub fn scan_entities(
             cam_depth: cam_z,
             screen_pos,
             screen_bbox,
-        });
+        };
+        out.push(project(entity.last_seen_tick, visible));
     }
 
-    out.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    out.sort_by(|a, b| a.borrow().distance.total_cmp(&b.borrow().distance));
 }
 
 #[inline(always)]

@@ -55,6 +55,7 @@ impl CameraBasis {
 pub struct RetinaTable {
     width: usize,
     height: usize,
+    fov: (f32, f32),
     lx: Vec<f32>,
     ly: Vec<f32>,
     lz: Vec<f32>,
@@ -106,10 +107,16 @@ impl RetinaTable {
         Self {
             width,
             height,
+            fov: (fov_x_deg, fov_y_deg),
             lx,
             ly,
             lz,
         }
+    }
+
+    /// Horizontal and vertical angles for matching entity projection to this retina.
+    pub const fn fov_degrees(&self) -> (f32, f32) {
+        self.fov
     }
 
     #[inline(always)]

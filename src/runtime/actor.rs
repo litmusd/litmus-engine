@@ -4,7 +4,7 @@ use super::execution::{
     StopError,
 };
 use super::perception::BotPerception;
-use super::{BotObservation, Observation, PerceptionDebug};
+use super::{BotObservation, Observation, PerceptionDebug, WorldView};
 use crate::action::{TickContext, emit_clean_stop};
 use crate::control::BotActionBuilder;
 use crate::ipc::proto::v1::{BotEventBatch, BotTickState};
@@ -28,10 +28,16 @@ pub struct BotActor {
 
 impl BotActor {
     pub fn new(id: BotId) -> Self {
+        Self::with_scan_distance(id, 64.0)
+    }
+
+    /// Maximum range in blocks for both terrain and entity scans.
+    /// Panics if the distance is not positive and finite.
+    pub fn with_scan_distance(id: BotId, max_dist: f32) -> Self {
         Self {
             id,
             clock: BotClock::default(),
-            perception: BotPerception::default(),
+            perception: BotPerception::new(max_dist),
             reflex: ReflexController::default(),
             active: None,
             last_execution: 0,
@@ -50,6 +56,7 @@ impl BotActor {
             server_tick: state.server_tick,
             control_epoch: self.control_epoch(),
             state,
+            visible_entities: &self.perception.entities,
             active_execution: self.active_execution(),
             active_reflex: self.active_reflex(),
             navigation_blocked: self.navigation_blocked(),
@@ -199,7 +206,17 @@ impl BotActor {
         }
     }
 
-    /// Apply one observation. Never replay missed controls or mutate knowledge on stale input.
+    /// Scan personal observations only after identity and tick validation.
+    pub fn tick_world(
+        &mut self,
+        state: Box<BotTickState>,
+        world: &WorldView<'_>,
+        advancement: Advancement,
+    ) -> RuntimeOutput {
+        self.advance(state, advancement, |p, state| p.scan(state, world))
+    }
+
+    /// Apply a trusted synthetic observation through the same execution path.
     pub fn tick(&mut self, input: Observation<'_>) -> RuntimeOutput {
         self.advance(input.state, input.advancement, |p, _| {
             p.inject(input.hits, input.cells)

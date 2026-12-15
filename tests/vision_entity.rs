@@ -418,3 +418,135 @@ fn scan_entities_center_then_head_peeking_over_low_cover() {
     scan_entities(&[], &grid, origin, &basis, &center_then_head, &mut visible);
     assert!(visible.is_empty());
 }
+
+mod actor_perception {
+    use super::*;
+    use litmus_engine::nav::BlockPos;
+    use litmus_engine::operation::{
+        InterruptReason, MoveToRequest, OperationRejection, OperationStatus,
+    };
+    use litmus_engine::runtime::{
+        Advancement, BotActor, BotId, OperationRequest, StartError, WorldView,
+    };
+    use litmus_engine::vision::{NavPalette, RetinaTable};
+
+    fn state(id: u32, tick: u64, yaw: f32, pitch: f32) -> Box<v1::BotTickState> {
+        Box::new(v1::BotTickState {
+            bot_id: id,
+            entity_id: 10,
+            server_tick: tick,
+            yaw,
+            pitch,
+            x: 0.5,
+            y: 64.0,
+            z: 0.5,
+            on_ground: true,
+            is_alive: true,
+            health: 20.0,
+            ..Default::default()
+        })
+    }
+
+    fn scene() -> TestWorldSlab {
+        let mut slab = TestWorldSlab::create("actor", 16);
+        for x in -6..=6 {
+            for z in 0..=14 {
+                slab.set_block(0, x, 63, z, 1, SemanticFlags::SOLID.bits());
+            }
+            for y in 64..=68 {
+                slab.set_block(0, x, y, 8, 1, SemanticFlags::SOLID.bits());
+            }
+        }
+        slab
+    }
+
+    #[test]
+    fn independent_scans_drive_move_to_and_reflexes_from_one_grid() {
+        let slab = scene();
+        let (arena, mirror) = slab.open_mirror();
+        let world = WorldView {
+            terrain: &LocalChunkGrid::snapshot(&mirror, &arena, 0, 0.5, 0.5),
+            entities: &[],
+            palette: &NavPalette::default(),
+            retina: &RetinaTable::default(),
+        };
+        let mut a = BotActor::new(BotId(1));
+        let mut b = BotActor::new(BotId(2));
+        for (tick, pitch) in [(1, 52.0), (2, 18.0)] {
+            a.tick_world(state(1, tick, 0.0, pitch), &world, Advancement::Realtime);
+            b.tick_world(state(2, tick, 180.0, pitch), &world, Advancement::Realtime);
+        }
+        let target = BlockPos::new(0, 64, 4);
+        let request = OperationRequest::MoveTo(MoveToRequest::walking(target));
+        let hidden = Err(StartError::Rejected(OperationRejection::TargetNotVisible));
+        assert!(a.perception_debug().unwrap().fog.is_standable(0, 64, 4));
+        assert!(b.perception_debug().unwrap().fog.get(0, 63, 4).is_unknown());
+        assert_eq!(b.start_operation(b.control_epoch(), request), hidden);
+        let behind_wall =
+            OperationRequest::MoveTo(MoveToRequest::walking(BlockPos::new(0, 64, 11)));
+        assert_eq!(a.start_operation(a.control_epoch(), behind_wall), hidden);
+        // Duplicate and foreign states cannot rotate the camera or replace the scan.
+        a.tick_world(state(1, 2, 180.0, 0.0), &world, Advancement::Realtime);
+        a.tick_world(state(2, 3, 180.0, 0.0), &world, Advancement::Realtime);
+        let id = a.start_operation(a.control_epoch(), request).unwrap();
+        let out = a.tick_world(state(1, 3, 0.0, 18.0), &world, Advancement::Realtime);
+        assert!(out.control.unwrap().forward > 0.0);
+        let frozen = a.tick_world(state(1, 800, 180.0, 0.0), &world, Advancement::Frozen);
+        assert!(frozen.control.is_none());
+        let debug = a.perception_debug().unwrap();
+        assert!(debug.fog.is_standable(0, 64, 4));
+        assert!(!debug.visibility.is_top_visible(target.offset(0, -1, 0)));
+        let out = a.tick_world(state(1, 801, 180.0, 0.0), &world, Advancement::Realtime);
+        assert!(out.result.is_none());
+        assert_eq!(a.active_execution(), Some(id));
+        let mut hurt = state(1, 802, 180.0, 0.0);
+        hurt.health = 18.0;
+        let out = a.tick_world(hurt, &world, Advancement::Realtime);
+        assert_eq!(
+            out.result.unwrap().status,
+            OperationStatus::Interrupted(InterruptReason::DamageTaken)
+        );
+        assert_eq!(out.control.unwrap().forward, 0.0);
+        assert_eq!(a.start_operation(a.control_epoch(), request), hidden);
+    }
+
+    #[test]
+    fn entity_projection_uses_camera_range_fov_and_source_ticks() {
+        let slab = scene();
+        let (arena, mirror) = slab.open_mirror();
+        let mut entities = [
+            tracked(10, "player", [0.5, 64.0, 2.5], 0.6, 1.8),
+            tracked(11, "cow", [0.5, 64.0, 12.5], 0.6, 1.8), // behind wall
+            tracked(12, "cow", [0.5, 64.0, 5.5], 0.6, 1.8),
+            tracked(13, "cow", [3.5, 64.0, 5.5], 0.6, 1.8),
+            tracked(14, "cow", [0.5, 64.0, 4.5], 0.6, 1.8),
+        ];
+        entities[2].last_seen_tick = 6;
+        entities[4].last_seen_tick = 12;
+        let mut world = WorldView {
+            terrain: &LocalChunkGrid::snapshot(&mirror, &arena, 0, 0.5, 0.5),
+            entities: &entities,
+            palette: &NavPalette::default(),
+            retina: &RetinaTable::default(),
+        };
+        let mut actor = BotActor::new(BotId(1));
+        actor.tick_world(state(1, 10, 0.0, 0.0), &world, Advancement::Realtime);
+        let obs = actor.observation().unwrap();
+        let visible: Vec<_> = obs
+            .visible_entities
+            .iter()
+            .map(|v| (v.entity.entity_id, v.source_tick))
+            .collect();
+        assert_eq!(visible, [(12, 6), (13, 1)]);
+        let narrow = RetinaTable::new(40, 20, 30.0, 60.0);
+        world.retina = &narrow;
+        actor.tick_world(state(1, 11, 0.0, 0.0), &world, Advancement::Realtime);
+        assert_eq!(actor.observation().unwrap().visible_entities.len(), 1);
+        assert_eq!(actor.perception_debug().unwrap().hits.width(), 40);
+        let mut near = BotActor::with_scan_distance(BotId(2), 3.0);
+        near.tick_world(state(2, 11, 0.0, 0.0), &world, Advancement::Realtime);
+        assert!(near.observation().unwrap().visible_entities.is_empty());
+        actor.tick_world(state(1, 12, 180.0, 0.0), &world, Advancement::Realtime);
+        assert!(actor.observation().unwrap().visible_entities.is_empty());
+    }
+}

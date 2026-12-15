@@ -11,7 +11,7 @@ pub use execution::{
     CancelError, ControlEpoch, ExecutionId, OperationRequest, OperationResult, RuntimeOutput,
     StartError, StopError,
 };
-pub use observation::{BotObservation, Observation, PerceptionDebug};
+pub use observation::{BotObservation, Observation, ObservedEntity, PerceptionDebug, WorldView};
 
 #[cfg(test)]
 mod tests;
