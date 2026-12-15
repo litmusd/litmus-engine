@@ -1,0 +1,107 @@
+# Litmus bot behavior — engineering handoff
+
+**Resume at Stage 2: the single-bot Rust runtime.** Stage 1.1–1.6 is implemented and tested with synthetic state and an offline scene. Live Minecraft movement, water physics and recovery timing are **not verified**. The current runnable integration is `vision_preview`, not the engine binary. No Go backend exists yet.
+
+## Start here in a new harness
+
+1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
+2. **Check local history before starting.** At handoff the last implementation commit is `dc259fc`. The local `master` contains four implementation commits after the local `origin/master` reference (`af6d37e`): `e20d005`, `ae8441b`, `80731f5`, `dc259fc`, then this document. A new clone of the remote may lack these changes. If moving machines, transfer the local branch/history as well as the workspace instructions and schema checkout. Nothing was pushed as part of this handoff.
+3. From `litmus-engine`, run `git status --short --branch`, `git log -6 --oneline`, and `git merge-base --is-ancestor dc259fc HEAD` (expect exit 0). Inspect staged and unstaged changes in each repo you touch. Don't reset or overwrite existing work.
+4. Ask whether the user has live Stage 1 feedback. Otherwise inspect the tick loop and propose the Stage 2 slice below before coding. The high-level architecture is agreed; detailed Stage 2 interfaces have not been approved.
+
+**Copyable opening prompt:**
+
+> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Verify the checkout includes dc259fc. Resume Litmus L3 at Stage 2. Inspect the current preview integration and skill/reflex APIs, then propose the smallest testable single-bot runtime design with acceptance cases. Wait for my approval before implementing it. Keep transport out of the Bot Actor, preserve the manual previewer, and leave clustering and Go for later.
+
+## What we're building and why
+
+The goal is autonomous Minecraft bots that act on **their own observations**, not omniscient access to the server. There are three behavior layers, not three processes per bot:
+
+| Layer | Owner | Decision boundary |
+| --- | --- | --- |
+| L1 strategic planner | Future Go backend, strongest LLM; latency not guaranteed | Own goals, long-term memory, provisional plans, permissions and task budgets. Revise a task or plan when the assumptions change. |
+| L2 tactical controller | Future Go backend, fast tool-calling LLM | Own one task, a compact observation and recent attempts. Choose a method or another waypoint, watch for significant changes, report success or abort with evidence. Don't poll an LLM every tick. |
+| L3 execution engine | `litmus-engine`, deterministic Rust, server-driven at nominal 20 Hz | Execute concrete skills. Perceive, plan locally, validate movement, recover within budget and handle immediate in-game danger without an LLM. May change the route, not the goal. |
+
+**Reference scenario:** L1 wants to reach a village across a river. Its tasks are approach the near bank, cross, then reach the village. If the river isn't visible, L2 explores toward the remembered direction using visible waypoints. L3 rejects unseen walking destinations, executes an admitted route, and reroutes around local obstructions. If the waypoint is impossible, L2 chooses another; if the river isn't where expected, L2 escalates to L1. A newly discovered landmark can wake L2 without stopping a safe action. An emergency can preempt it immediately. Landmarks, watches and LLMs are planned, not implemented.
+
+### Repositories and workflow
+
+- `litmus-engine/` (this repo): Rust perception, navigation, skills, reflexes, IPC client and previewer. `src/main.rs` still prints `Hello, world!`. Do not assume a production runtime exists.
+- `../litmus-mods/`: Java Minecraft server integration (`litmus-server`, Fabric/Carpet, Gradle). Read its `AGENTS.md` before changes. Preserve unrelated files; an untracked `eula=true` was present at handoff.
+- `../litmus-proto/`: canonical shared Protobuf schema, currently `litmus/server/v1/server.proto`. No Go↔engine behavior transport yet. Do not edit generated bindings. The Java server protocol and a future controller protocol are different boundaries.
+- Workspace references: `../architecture_plan.md`, `../architecture_plan_plain.md`, `../rust_vision_nav_design.md`. Older proposals mention `litmus-rust`, Tokio or features not yet built. Use the current checkout and the decisions below over older aspirational descriptions.
+- Workspace rules include: announce scope and verification before work; obtain approval for substantial new designs; no subagents or worktrees. Keep local commits focused (≤7 files each), with tests and docs, inspect both diffs before committing, and do a separate self-review. No push, history rewrite or new production dependency without authorization. Check the actual instructions for the full rules.
+
+## Reproduce the baseline
+
+From `litmus-engine/`, use Rust with edition 2024 support, Cargo, `protoc`, and a Unix environment for UDS. `build.rs` defaults to the **sibling** `../litmus-proto`, not `./proto`. The latter was an uninitialized submodule here. If needed, set `LITMUS_PROTO_DIR` to a schema root containing `litmus/server/v1/server.proto` (e.g. an initialized `proto/`). No real tokens in code, commands saved to history, or commits.
+
+```sh
+cargo test --locked --all-targets
+cargo test --locked --doc
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked --release --example vision_preview
+target/release/examples/vision_preview --demo --once --ascii
+```
+
+Verified at `dc259fc`: **78 tests passed** including 16 previewer tests; doc tests passed (none defined), Clippy and release build passed, and the offline ASCII smoke test ran. `--all-targets` matters because the integration tests live partly inside the example. The workspace has pre-existing `cargo fmt --all -- --check` differences; format touched code without sweeping unrelated files. Rust Analyzer was unavailable in this environment; use Cargo checks as concrete evidence. No live server session was exercised for this handoff.
+
+### Manual check before or alongside Stage 2
+
+See [the previewer guide](examples/vision_preview/README.md) for details. In an interactive terminal, set `LITMUS_AUTH_TOKEN` securely and substitute a running SHM-enabled server's socket and bot name:
+
+```sh
+cargo run --release --example vision_preview -- --socket /path/to/litmus.sock --bot Steve
+```
+
+- Look down at nearby ground and then ahead to populate private fog. **T** on any block face selects the feet position one block above it. This does **not** fabricate visibility: planning/start still require a visible top surface, standable support, and known body/head clearance. You can change view without reselecting.
+- **Y → Enter** previews and follows a fixed route, stopping on invalidation. **B** after T starts dynamic `MoveTo` without needing Y. **Tab** shows personal fog. **H** toggles water while idle, invalidating old previews. **Backspace** cancels; manual controls override ordinary navigation. **P** and **]** pause/step the entire server; resume before quitting with **Q**. Offline `--demo` is a free camera, not a live movement test.
+- Verify flat ground, stairs, drops, a newly seen obstruction with/without a known detour, and a river with visible dry banks. Compare water on/off. Verify interruption during movement/replanning, recovery timeout, death/respawn and dimension change. Record the HUD, server tick, position, route, fog and reason for failures. Synthetic tests feed state back to the engine; they do not prove real collision or swimming behavior.
+
+## What is implemented
+
+| Stage | Code to read | Behavior and limits |
+| --- | --- | --- |
+| Existing foundations | `src/ipc/`, `src/control/`, `src/vision/`, `src/nav/`, `src/action/` | Blocking UDS client, Protobuf frames, SHM mappings, DDA retina, entity visibility, fog, weighted A*, frontiers, control builder and atomic actions. An action is a maneuver; a skill composes actions. |
+| 1.1–1.2 | `src/vision/visibility.rs`, `src/skill/mod.rs` | Current hits keyed to bot, dimension and server tick are separate from remembered terrain. `SkillContext` has personal state/fog and current visibility, not the world mirror. Rejection precedes execution. Terminal results are idempotent. |
+| 1.3–1.4 | `src/skill/path_follower.rs`, `src/nav/rules.rs`, `src/nav/astar.rs` | Executes supplied walk, step-up, drop, climb and optionally swim steps. Checks active + next two steps against personal fog. In-flight jumps/drops prioritize a valid landing. `PathInvalidated` includes index, step and reason. Fixed-path completion does not prove goal arrival. No door, parkour or terrain-edit execution in this follower even though lower primitives exist. |
+| 1.5 | `src/skill/move_to.rs` | `MoveTo::start` admits a visible walking goal. Losing sight afterward is allowed. `tick`/`tick_at` runs local A*, follows, replans or continues partial segments; verifies arrival. Defaults: 4,000 expansions/search, three recovery replans, 100 ticks without step progress, 600 overall. Stuck recovery can avoid the failed first step without editing fog. Productive partial continuation does not spend retries. |
+| 1.6 | `src/reflex/`, `src/action/locomotion.rs` | Per-bot emergency arbitration. Process event batches and health/hurt-state changes; prioritize death/lifecycle reset, lava, low air, then damage. Damage stops the skill. At ≤80 air in water, rise until out or ≥120 air. Lava escape seeks a known adjacent bank or rises. Recovery capped at 60 simulated ticks; after timeout manual control remains available, navigation blocked until clear. Structured reports include skill kind, reason, position, ticks and outcome. Interrupted routes never auto-resume. |
+| Integration today | `examples/vision_preview.rs`, `examples/vision_preview/navigation.rs`, `examples/vision_preview/overlay.rs`, `examples/vision_preview/tests.rs` | **Read `live_loop` and `Navigation::observe` first.** The example currently owns much of the orchestration: input, perception updates, pause clock, admission, skill/reflex priority, recent reports and HUD. It is the integration reference, not the production actor. |
+
+Important defaults: `PathFollower::walking_profile` and `MoveToRequest::walking` forbid unknown traversal and default to **water off**. The **previewer** opts into water by default. `MoveProfile::direct` has more permissive planner defaults; don't substitute it for the skill profile. Only observed changes can invalidate terrain. Sparse rays can leave `?` gaps even on flat ground; consider deliberate camera inspection later, never hidden-world queries.
+
+## Remaining L3 plan, in order
+
+### Stage 2 — Bot Runtime (next)
+
+**First slice to propose:** extract one synchronous, deterministic bot state machine into `src/runtime/` and drive it from synthetic ticks plus a thin previewer adapter. No threads, sockets or Go required for the first test. Keep the HUD, hotkeys, debug previews and manual input in the example; avoid maintaining a second independent control loop. Exact Rust types and file names below are proposals.
+
+1. **Ownership:** one logical `BotActor` per bot. Own private state, inventory snapshot, camera buffers, `FogOfWar`, `VisibilityFrame`, active skill, reflex controller, and execution IDs. Keep vision, navigation, actions and reflexes as ordinary modules inside it, not separate actors. `MoveTo` currently allocates its own planner per skill; evaluate reuse without redesigning public APIs prematurely.
+2. **Inputs and outputs:** typed local commands such as `StartSkill`, `CancelSkill`, `StopAll`, `GetObservation`; server events, tick observations and generic lifecycle commands. Return at most one authoritative control frame per bot tick, plus typed observations and lifecycle events. Define bot/skill IDs, observation tick and control epoch. Reject stale commands after reset, cancellation or emergency; do not reject every response just because a tick elapsed.
+3. **Scheduling:** refresh private perception, prioritize reflexes, then advance one ordinary skill. Separate rejection from acceptance. Each accepted skill gets exactly one terminal result (`Completed`, `Failed`, `Cancelled` or `Interrupted`). A later recovery outcome must not be a second terminal result. Ensure clean release of sticky movement/held controls. Treat skipped ticks as elapsed time, not phantom actions; ignore duplicates and preserve pause semantics.
+4. **Acceptance:** replay a navigation run from ticks; prove two bots cannot share fog or commands; interrupt during replanning; race cancel with emergency; reject an old command after reset; ensure no duplicate terminal event or resumed movement. Preserve all previewer tests and live manual override. After the initial `MoveTo` slice, expose camera scan/look and wait primitives as skills where needed.
+
+### Stage 3 — Engine Runtime and infrastructure
+
+- Agreed default: standard Rust threads and bounded channels, fixed worker pool, static bot-to-worker assignment initially. Logical actors are not OS threads. No Tokio or actor framework for now. Profile before adding complexity. Keep one writer per bot; coalesce replaceable observations, never silently lose critical events or terminal results.
+- **Supervisor:** bot registry, creation/removal, session invalidation, suspend/reset, shutdown and resynchronization. **Server Gateway:** auth, UDS reads/writes, request sequencing, subscriptions, reconnection. The current `LitmusClient` is blocking; ensure reads cannot starve outgoing stops. **World Mirror:** shared terrain mapping and palette/entity data, with validated SHM generations and efficient read-only local views. No per-ray actor messages. The **Controller Gateway** connects external commands to bot mailboxes (Stage 4).
+- **Explicit user decision: connection loss is infrastructure, not bot behavior.** `ServerDisconnected` was removed from `InterruptReason`. Gateway detects loss; supervisor invalidates the session and sends generic lifecycle commands. Reconnect/resync before new work. Verify server-side sticky-input cleanup separately: a disconnected engine cannot deliver a stop. Don't add network failure logic to reflexes.
+- The Java `SessionManager.onServerTickEnd` currently sends bot events, block deltas, section data, bot states, then entity snapshots. Tick state may be coalesced under backpressure. Drive execution by server ticks, use latest available timestamped entity data, and preserve event/world ordering. A world mirror is shared backing data for perception, **not shared bot knowledge**. Test blocked I/O, skipped ticks, stale mappings, reconnects, worker isolation and shutdown.
+
+### Stage 4 — Controller interface
+
+Start with a local scripted controller and typed command/result boundary. Add observation summaries, progress, relevant-change watches and reliable interruption delivery. Prove a controller can start, redirect and cancel movement while the engine stays responsive without an LLM. Agree the external wire contract separately; a future `litmus/engine/v1` schema belongs in `litmus-proto`, distinct from Java↔Rust. No Go service or external controller protocol was implemented in Stage 1.
+
+### Stage 5 — Semantic perception (deliberately deferred)
+
+Use the existing `HitGrid` and a separate visual palette. Start with scanline run-length encoding + union-find using material and depth continuity, then geometric features and temporal tracking. Report evidence and uncertainty: tree candidates, shorelines, elongated water with observed banks, open water, hills and cliffs. Don't claim ocean vs lake from an incomplete view. Stable IDs and change filtering should avoid repeated LLM notifications. No ML dependency planned. Consult `../rust_vision_nav_design.md` for the original algorithm proposal.
+
+### Stage 6 — Integration, performance and final design record
+
+Run scripted end-to-end scenarios and live Minecraft checks. Measure multi-bot throughput, tail tick latency, allocations, queue pressure and failure recovery before optimizing. Write the requested overall three-layer design document after implementation (suggested workspace file: `bot_behavior_design.md`). Distinguish shipped behavior from planned Go work. **This handoff is not that final design document.**
+
+### After L3 — Go backend
+
+Build the strategic planner and task-scoped tactical controller in a separate Go backend. Keep plan/task state in deterministic code, use asynchronous model calls, validate late responses and enforce permissions/budgets. L1 supplies objectives and constraints; L2 uses concrete L3 skills and escalates when it cannot satisfy the task. Revisit the river scenario as the first end-to-end acceptance case.
