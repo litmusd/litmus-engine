@@ -2,10 +2,14 @@
 
 mod move_to;
 mod path_follower;
+mod stationary;
 
 pub use move_to::{MoveTo, MoveToPhase, MoveToProgress, MoveToRequest};
 
 pub use path_follower::PathFollower;
+pub use stationary::{
+    LookAtRequest, ScanPattern, ScanRequest, Stationary, StationaryProgress, WaitRequest,
+};
 
 use crate::action::{ActionFailure, TickContext};
 use crate::control::BotActionBuilder;
