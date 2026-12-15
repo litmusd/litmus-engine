@@ -15,9 +15,9 @@ pub(super) struct BotClock {
 }
 
 impl BotClock {
-    /// MoveTo::start uses the admission observation's raw server tick as its origin.
-    pub fn anchor(&mut self, admission_tick: u64) {
-        self.now = admission_tick;
+    /// Elapsed simulation time, independent of operation admissions.
+    pub fn now(&self) -> u64 {
+        self.now
     }
 
     /// None means stale. Frozen observations are fresh but must not tick an operation.

@@ -1,8 +1,9 @@
 use super::BotId;
 use crate::ipc::proto::v1::BotActionFrame;
 use crate::operation::{
-    MoveTo, MoveToRequest, OperationContext, OperationRejection, OperationStatus,
+    InterruptReason, MoveTo, MoveToRequest, OperationContext, OperationRejection, OperationStatus,
 };
+use crate::reflex::InterruptionReport;
 
 /// Actor-local identities include the bot so a token cannot target a different bot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +21,9 @@ pub enum OperationRequest {
 pub enum StartError {
     StaleEpoch,
     Busy,
+    Dead,
+    ReflexActive,
+    NavigationBlocked,
     Rejected(OperationRejection),
 }
 
@@ -48,11 +52,16 @@ pub struct RuntimeOutput {
     pub control: Option<BotActionFrame>,
     /// Only terminal statuses are emitted, once per accepted operation.
     pub result: Option<OperationResult>,
+    /// A new incident, including escalation from another recovery.
+    pub reflex_started: Option<InterruptReason>,
+    /// Independent of operation termination; may describe the previous incident.
+    pub reflex_report: Option<InterruptionReport>,
 }
 
 pub(super) struct Execution {
     pub id: ExecutionId,
     pub operation: Box<MoveTo>,
+    clock_offset: u64,
 }
 
 impl Execution {
@@ -60,6 +69,7 @@ impl Execution {
         id: ExecutionId,
         request: OperationRequest,
         ctx: &OperationContext<'_>,
+        now: u64,
     ) -> Result<Self, StartError> {
         let operation = match request {
             OperationRequest::MoveTo(req) => {
@@ -69,7 +79,13 @@ impl Execution {
         Ok(Self {
             id,
             operation: Box::new(operation),
+            // MoveTo measures time from the raw admission tick, not actor creation.
+            clock_offset: ctx.tick.state.server_tick - now,
         })
+    }
+
+    pub fn operation_time(&self, now: u64) -> u64 {
+        self.clock_offset + now
     }
 
     /// Consume the execution so a later command cannot report it again.

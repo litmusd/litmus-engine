@@ -4,6 +4,8 @@ use crate::nav::BlockPos;
 use crate::operation::{MoveToRequest, OperationFailure, OperationRejection, OperationStatus};
 use crate::vision::{BlockFace, HitGrid, NavCell, RayHit};
 
+mod reflex;
+
 const GOAL: BlockPos = BlockPos::new(0, 64, 2);
 
 fn request() -> OperationRequest {
@@ -287,7 +289,7 @@ fn cancel_is_immediate_while_frozen_and_invalidates_old_commands() {
         actor.cancel_operation(epoch, next),
         Err(CancelError::StaleEpoch)
     );
-    assert_eq!(actor.stop_all(epoch), Err(StopError::StaleEpoch));
+    assert_eq!(actor.abort_control_epoch(epoch), Err(StopError::StaleEpoch));
     assert_eq!(actor.active_execution(), Some(next));
     assert_eq!(actor.tick(view(900, 0, &floor())), RuntimeOutput::default());
     assert!(actor.tick(view(901, 0, &floor())).control.unwrap().forward > 0.0);
@@ -319,16 +321,16 @@ fn cancel_during_replanning_never_resumes() {
 }
 
 #[test]
-fn stop_all_handles_idle_and_active_without_forgetting_terrain() {
+fn epoch_abort_handles_idle_and_active_without_forgetting_terrain() {
     let mut actor = ready();
     let before = actor.control_epoch();
-    let idle = actor.stop_all(before).unwrap();
+    let idle = actor.abort_control_epoch(before).unwrap();
     assert_stop(&idle);
     assert_eq!(idle.result, None);
     let epoch = actor.control_epoch();
     assert_ne!(epoch, before);
     let id = actor.start_operation(epoch, request()).unwrap();
-    let active = actor.stop_all(epoch).unwrap();
+    let active = actor.abort_control_epoch(epoch).unwrap();
     assert_stop(&active);
     let result = active.result.unwrap();
     assert_eq!(

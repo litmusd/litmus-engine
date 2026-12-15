@@ -5,17 +5,18 @@ use super::execution::{
 };
 use crate::action::{TickContext, emit_clean_stop};
 use crate::control::BotActionBuilder;
-use crate::ipc::proto::v1::BotTickState;
+use crate::ipc::proto::v1::{BotEventBatch, BotTickState};
 use crate::nav::BlockPos;
 use crate::operation::{
     InterruptReason, Operation, OperationContext, OperationRejection, OperationStatus,
 };
+use crate::reflex::{OperationKind, RecoveryOutcome, ReflexController};
 use crate::vision::{FogOfWar, HitGrid, NavCell, VisibilityFrame};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BotId(pub u32);
 
-/// Synthetic input for one living bot in a single dimension. Hits and observed
+/// Synthetic input for one bot. Hits and observed
 /// cells must come from this observation, not from unobserved world data.
 pub struct Observation<'a> {
     pub state: Box<BotTickState>,
@@ -30,6 +31,7 @@ pub struct BotActor {
     state: Option<Box<BotTickState>>,
     fog: FogOfWar,
     visibility: VisibilityFrame,
+    reflex: ReflexController,
     active: Option<Execution>,
     last_execution: u64,
     generation: u64,
@@ -43,6 +45,7 @@ impl BotActor {
             state: None,
             fog: FogOfWar::new(),
             visibility: VisibilityFrame::default(),
+            reflex: ReflexController::default(),
             active: None,
             last_execution: 0,
             generation: 0,
@@ -61,8 +64,26 @@ impl BotActor {
         self.active.as_ref().map(|execution| execution.id)
     }
 
+    /// No ordinary operation. A reflex may still own the controls.
     pub fn is_idle(&self) -> bool {
         self.active.is_none()
+    }
+
+    pub fn active_reflex(&self) -> Option<InterruptReason> {
+        self.reflex.active()
+    }
+
+    /// Includes exhausted recovery while the hazard persists.
+    pub fn navigation_blocked(&self) -> bool {
+        self.reflex.blocks_navigation() || self.state.as_ref().is_some_and(|s| !s.is_alive)
+    }
+
+    /// Feed ordered batches before their matching (or next coalesced) observation.
+    /// Only tick decides which response owns the controls.
+    pub fn ingest_events(&mut self, batch: &BotEventBatch) {
+        if batch.bot_id == self.id.0 {
+            self.reflex.events(batch);
+        }
     }
 
     /// Admit against the latest observation. Controls begin on the next advancing tick.
@@ -81,6 +102,15 @@ impl BotActor {
             .state
             .as_deref()
             .ok_or(StartError::Rejected(OperationRejection::MissingObservation))?;
+        if !state.is_alive {
+            return Err(StartError::Dead);
+        }
+        if self.active_reflex().is_some() {
+            return Err(StartError::ReflexActive);
+        }
+        if self.navigation_blocked() {
+            return Err(StartError::NavigationBlocked);
+        }
         let ctx = OperationContext {
             tick: TickContext::new(state, &self.fog),
             visibility: &self.visibility,
@@ -90,9 +120,8 @@ impl BotActor {
             .checked_add(1)
             .expect("execution IDs exhausted");
         let id = ExecutionId(self.id, next);
-        self.active = Some(Execution::start(id, request, &ctx)?);
+        self.active = Some(Execution::start(id, request, &ctx, self.clock.now())?);
         self.last_execution = next;
-        self.clock.anchor(state.server_tick);
         Ok(id)
     }
 
@@ -111,10 +140,14 @@ impl BotActor {
         Ok(self.stop(None))
     }
 
-    /// Release ordinary controls and invalidate outstanding decisions, even when idle.
-    pub fn stop_all(&mut self, epoch: ControlEpoch) -> Result<RuntimeOutput, StopError> {
+    /// Revoke ordinary decisions, even when idle. Never override survival controls.
+    pub fn abort_control_epoch(&mut self, epoch: ControlEpoch) -> Result<RuntimeOutput, StopError> {
         if epoch != self.control_epoch() {
             return Err(StopError::StaleEpoch);
+        }
+        if self.active_reflex().is_some() {
+            self.invalidate_epoch();
+            return Ok(RuntimeOutput::default());
         }
         Ok(self.stop(None))
     }
@@ -126,14 +159,19 @@ impl BotActor {
         self.fog.clear();
         self.visibility = VisibilityFrame::default();
         self.clock = BotClock::default();
+        self.reflex = ReflexController::default();
         output
     }
 
-    fn stop(&mut self, interrupt: Option<InterruptReason>) -> RuntimeOutput {
+    fn invalidate_epoch(&mut self) {
         self.generation = self
             .generation
             .checked_add(1)
             .expect("control epochs exhausted");
+    }
+
+    fn stop(&mut self, interrupt: Option<InterruptReason>) -> RuntimeOutput {
+        self.invalidate_epoch();
         let mut out = BotActionBuilder::new(self.id.0);
         let result = if let Some(mut active) = self.active.take() {
             let status = match interrupt {
@@ -152,6 +190,7 @@ impl BotActor {
         RuntimeOutput {
             control: Some(out.build()),
             result,
+            ..Default::default()
         }
     }
 
@@ -164,6 +203,13 @@ impl BotActor {
         let Some(now) = self.clock.observe(state.server_tick, input.advancement) else {
             return RuntimeOutput::default();
         };
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|old| old.dimension != state.dimension)
+        {
+            self.fog.clear();
+        }
         for &(pos, cell) in input.cells {
             self.fog.set(pos.x, pos.y, pos.z, cell);
         }
@@ -178,18 +224,51 @@ impl BotActor {
         );
         self.visibility.update(&state, input.hits);
         let state = self.state.insert(state);
-        if matches!(input.advancement, Advancement::Frozen) {
+        let tick = TickContext::new(state, &self.fog);
+        let operation = self.active.as_mut().map(|active| {
+            (
+                OperationKind::MoveTo,
+                active.operation.as_mut() as &mut dyn Operation,
+            )
+        });
+        if let Some(frame) = self.reflex.tick(&tick, now, operation) {
+            // The controller already interrupted the operation and built its replacement frame.
+            let result = frame.interrupt.and_then(|reason| {
+                self.active.take().map(|active| {
+                    active.finish(OperationStatus::Interrupted(reason), state.server_tick)
+                })
+            });
+            let started = frame.interrupt.or_else(|| match frame.report?.outcome {
+                RecoveryOutcome::Preempted(reason) => Some(reason),
+                _ => self.reflex.active(),
+            });
+            if started.is_some() {
+                self.invalidate_epoch();
+            }
+            return RuntimeOutput {
+                control: Some(frame.controls),
+                result,
+                reflex_started: started,
+                reflex_report: frame.report,
+            };
+        }
+        if !state.is_alive
+            || self.reflex.blocks_navigation()
+            || matches!(input.advancement, Advancement::Frozen)
+        {
             return RuntimeOutput::default();
         }
         let Some(mut active) = self.active.take() else {
             return RuntimeOutput::default();
         };
         let ctx = OperationContext {
-            tick: TickContext::new(state, &self.fog),
+            tick,
             visibility: &self.visibility,
         };
         let mut out = BotActionBuilder::new(self.id.0);
-        let status = active.operation.tick_at(now, &ctx, &mut out);
+        let status = active
+            .operation
+            .tick_at(active.operation_time(now), &ctx, &mut out);
         let result = if status == OperationStatus::Running {
             self.active = Some(active);
             None
@@ -199,6 +278,7 @@ impl BotActor {
         RuntimeOutput {
             control: (!out.is_empty()).then(|| out.build()),
             result,
+            ..Default::default()
         }
     }
 }

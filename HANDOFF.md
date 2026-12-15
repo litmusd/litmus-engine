@@ -1,13 +1,14 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume at Stage 2.3: reflex integration.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control. The runnable integration is still `vision_preview`, not the engine binary. No Go backend exists yet.
+**Resume at Stage 2.4: personal perception.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control and 2.3 integrated reflexes. The runnable integration is still `vision_preview`, not the engine binary. No Go backend exists yet.
 
 ### Runtime execution note
 
-- `start_operation` admits `MoveTo` against the latest observation. `tick` takes synthetic observations of one living bot in one dimension, updates private fog and current hits, and returns at most one frame and one terminal result. Realtime gaps count as elapsed time; frozen observations cost nothing; a step costs one tick.
-- Capture `control_epoch()` when requesting a decision. `start_operation(epoch, request)` returns a bot-scoped execution ID. Normal ticks, completion and failure preserve the epoch. Successful `cancel_operation(epoch, id)`, `stop_all(epoch)` and privileged `reset()` invalidate outstanding decisions and immediately return a stop via `RuntimeOutput`, without ticking. Reset also clears perception and clock, not the execution counter. Tokens are scoped to the actor lifetime; session replacement is a Stage 3 concern.
-- 2.2 verification: 93 tests passed including 12 actor tests; doc tests, Clippy, release preview build and offline ASCII smoke passed. Live Minecraft movement, water physics and recovery timing remain unverified here.
-- Next: propose 2.3 (reflex integration) before coding. Keep recovery reports distinct from terminal operation results. Camera scanning and preview migration follow separately. Do not drive the synthetic actor with live lifecycle changes yet.
+- Call `ingest_events` with ordered batches before the corresponding or next coalesced `tick`. Each fresh synthetic observation updates private knowledge, then reflexes arbitrate before ordinary operations. Dimension changes clear fog; same-dimension respawn retains it. Frozen observations allow safety responses without spending simulation time.
+- Capture `control_epoch()` when requesting a decision. `start_operation(epoch, request)` returns a bot-scoped execution ID. Normal ticks, completion and failure preserve the epoch. Cancellation, `abort_control_epoch(epoch)`, reset and new reflex incidents invalidate old decisions. Epoch abort never overrides active recovery. Privileged reset clears perception, pending signals, reflexes and clock, not the execution counter. Tokens are scoped to the actor lifetime; session replacement is a Stage 3 concern.
+- `RuntimeOutput` separates terminal `result` from `reflex_started` and `reflex_report`. A recovery may be preempted by a new incident in one frame. Interrupted operations never resume. Check `navigation_blocked()` even if `active_reflex()` is empty after timeout.
+- 2.3 verification: 101 tests passed including 20 actor tests; doc tests, Clippy, release preview build and offline ASCII smoke passed. Live Minecraft movement, water physics and recovery timing remain unverified here.
+- Next: propose 2.4 (personal perception) before coding. Preview migration follows separately.
 
 ## Start here in a new harness
 
@@ -18,7 +19,7 @@
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.3 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
+> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.4 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
 
 ## What we're building and why
 
@@ -86,7 +87,7 @@ Important defaults: `PathFollower::walking_profile` and `MoveToRequest::walking`
 **First slice to propose:** extract one synchronous, deterministic bot state machine into `src/runtime/` and drive it from synthetic ticks plus a thin previewer adapter. No threads, sockets or Go required for the first test. Keep the HUD, hotkeys, debug previews and manual input in the example; avoid maintaining a second independent control loop. Exact Rust types and file names below are proposals.
 
 1. **Ownership:** one logical `BotActor` per bot. Own private state, inventory snapshot, camera buffers, `FogOfWar`, `VisibilityFrame`, active operation, reflex controller, and execution IDs. Keep vision, navigation, actions and reflexes as ordinary modules inside it, not separate actors. `MoveTo` currently allocates its own planner per operation; evaluate reuse without redesigning public APIs prematurely.
-2. **Inputs and outputs:** typed local commands such as `StartOperation`, `CancelOperation`, `StopAll`, `GetObservation`; server events, tick observations and generic lifecycle commands. Return at most one authoritative control frame per bot tick, plus typed observations and lifecycle events. Define bot/operation IDs, observation tick and control epoch. Reject stale commands after reset, cancellation or emergency; do not reject every response just because a tick elapsed.
+2. **Inputs and outputs:** typed local commands such as `StartOperation`, `CancelOperation`, `AbortControlEpoch`, `GetObservation`; server events, tick observations and generic lifecycle commands. Return at most one authoritative control frame per bot tick, plus typed observations and lifecycle events. Define bot/operation IDs, observation tick and control epoch. Reject stale commands after reset, cancellation or emergency; do not reject every response just because a tick elapsed.
 3. **Scheduling:** refresh private perception, prioritize reflexes, then advance one ordinary operation. Separate rejection from acceptance. Each accepted operation gets exactly one terminal result (`Completed`, `Failed`, `Cancelled` or `Interrupted`). A later recovery outcome must not be a second terminal result. Ensure clean release of sticky movement/held controls. Treat skipped ticks as elapsed time, not phantom actions; ignore duplicates and preserve pause semantics.
 4. **Acceptance:** replay a navigation run from ticks; prove two bots cannot share fog or commands; interrupt during replanning; race cancel with emergency; reject an old command after reset; ensure no duplicate terminal event or resumed movement. Preserve all previewer tests and live manual override. After the initial `MoveTo` slice, expose camera scan/look and wait primitives as operations where needed.
 
