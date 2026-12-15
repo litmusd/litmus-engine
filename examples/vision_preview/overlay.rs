@@ -164,11 +164,11 @@ impl Display {
                     "{} {}",
                     coords(t),
                     if nav.active() {
-                        "locked".into()
+                        "locked"
+                    } else if nav.admission(t).is_ok() {
+                        "visible + standable"
                     } else {
-                        nav.admission(t)
-                            .err()
-                            .unwrap_or_else(|| "visible + standable".into())
+                        "selected"
                     }
                 )
             })
@@ -243,11 +243,7 @@ impl Display {
         if let Some(t) = nav.target
             && let Some(point) = project(grid, &basis, eye, t)
         {
-            if nav.active() || nav.admission(t).is_ok() {
-                mark(point, 'T', 15)?;
-            } else {
-                mark(point, '!', 196)?;
-            }
+            mark(point, 'T', 15)?;
         }
         mark((grid.width() / 2, grid.height() / 4), '+', 15)?;
         if nav.show_map && cols >= 38 {

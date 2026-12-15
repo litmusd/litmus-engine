@@ -7,9 +7,7 @@ use litmus_engine::nav::{BlockPos, GaitPolicy, NavPlanner, PathStep, PlanResult}
 use litmus_engine::skill::{
     MoveTo, MoveToRequest, PathFollower, Skill, SkillContext, SkillFailure, SkillStatus,
 };
-use litmus_engine::vision::{
-    BlockFace, FogOfWar, FogRayVisitor, HitGrid, NavPalette, VisibilityFrame,
-};
+use litmus_engine::vision::{FogOfWar, FogRayVisitor, HitGrid, NavPalette, VisibilityFrame};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
@@ -185,14 +183,12 @@ impl Navigation {
                 self.target = None;
                 self.output = None;
                 let hit = grid.get(grid.width() / 2, grid.height() / 2);
-                self.message = if !hit.hit || hit.face != BlockFace::PosY {
-                    "Rejected: aim at the TOP of a floor block".into()
+                self.message = if hit.hit {
+                    // Select the block, not its hit face. Check walkability on plan/run.
+                    self.target = Some(BlockPos::new(hit.block_x, hit.block_y + 1, hit.block_z));
+                    "Selected | Y: preview | B: dynamic".into()
                 } else {
-                    let goal = BlockPos::new(hit.block_x, hit.block_y + 1, hit.block_z);
-                    self.target = Some(goal);
-                    self.admission(goal)
-                        .err()
-                        .unwrap_or_else(|| "Selected | Y: preview | B: dynamic".into())
+                    "No block under crosshair".into()
                 };
             }
             Command::Plan | Command::Execute | Command::Dynamic => {

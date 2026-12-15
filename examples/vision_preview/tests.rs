@@ -109,12 +109,41 @@ fn stale_start_hidden_goal_and_wrong_dimension_invalidate_preview() {
 }
 
 #[test]
-fn rejects_wall_and_reports_unknown_corridor_without_replanning() {
+fn any_face_selects_the_same_top_without_rejecting_the_selection() {
     let (mut nav, mut grid) = preview();
-    grid.as_mut_slice()[10].face = BlockFace::NegZ;
-    nav.input(false, [Command::Select].into_iter(), &grid);
+    for (tick, face) in [
+        BlockFace::PosY,
+        BlockFace::NegY,
+        BlockFace::PosX,
+        BlockFace::NegX,
+        BlockFace::PosZ,
+        BlockFace::NegZ,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        grid.as_mut_slice()[10].face = face;
+        nav.observe(bot(tick as u64 + 2, 0), &grid, true);
+        nav.input(false, [Command::Select].into_iter(), &grid);
+        assert_eq!(nav.target, Some(BlockPos::new(0, 64, 2)));
+        assert!(nav.message.starts_with("Selected"));
+        assert!(nav.preview.is_none());
+    }
+    // Selection doesn't invent a visible top; a later scan can reveal it without reselecting.
+    nav.input(false, [Command::Plan].into_iter(), &grid);
+    assert!(nav.message.contains("TargetNotVisible"));
+    grid.as_mut_slice()[9] = floor().as_slice()[10];
+    nav.observe(bot(8, 0), &grid, true);
+    nav.input(false, [Command::Plan].into_iter(), &grid);
+    assert!(nav.preview.is_some());
+}
+
+#[test]
+fn sky_clears_selection_and_unknown_corridor_still_blocks_planning() {
+    let (mut nav, grid) = preview();
+    nav.input(false, [Command::Select].into_iter(), &HitGrid::new(4, 4));
     assert!(nav.target.is_none() && nav.preview.is_none());
-    let grid = floor();
+    assert!(nav.message.contains("No block"));
     nav.fog.set(0, 63, 1, NavCell::Unknown);
     nav.input(false, [Command::Select, Command::Plan].into_iter(), &grid);
     assert!(nav.message.contains("Unreachable"));

@@ -221,7 +221,7 @@ fn print_usage() {
            G / Shift+G       Drop 1 item / full stack (live bot)\n\
            M / N             Mount / Dismount (live bot)\n\
            V                 Respawn if dead (live bot)\n\
-           T / Y / Enter     Select floor under + / preview path / run once (live bot)\n\
+           T / Y / Enter     Select block top from any face / preview path / run once (live bot)\n\
            Backspace / Tab   Cancel path / toggle personal fog map (live bot)\n\
            Path: * walk, ^ up, v drop, H climb. Manual movement/look cancels.\n\
            Map: B bot, T target, ? unknown, . floor, # wall, ~ water, ! hazard\n\
