@@ -44,6 +44,7 @@ use memmap2::MmapMut;
 use litmus_engine::control::{BotActionBuilder, HeldAction, MovementInput};
 use litmus_engine::ipc::proto::v1;
 use litmus_engine::ipc::{ClientError, FrameError, LitmusClient, ServerPush, bot_eye_height};
+use litmus_engine::operation::ScanPattern;
 use litmus_engine::vision::{
     BlockFace, CameraBasis, EntityCategory, EntityMirror, EntityVisionParams, HEADER_SIZE, HitGrid,
     LIGHT_PLANE_BYTES, LocalChunkGrid, MASK_PLANE_BYTES, META_STRIDE, RayHit, RetinaTable,
@@ -226,7 +227,10 @@ fn print_usage() {
            M / N             Mount / Dismount (live bot)\n\
            V                 Respawn if dead (live bot)\n\
            T / Y / Enter     Select block top from any face / preview path / run once (live bot)\n\
-           Backspace / Tab   Cancel path / toggle personal fog map (live bot)\n\
+           O                 Look toward the T target (live bot)\n\
+           F1 / F2 / F3      Scan horizon / ground / both (live bot)\n\
+           F4                Wait 40 simulated ticks (live bot)\n\
+           Backspace / Tab   Cancel operation / toggle personal fog map (live bot)\n\
            H                 Toggle water traversal when idle (default: on)\n\
            Path: * walk, ^ up, v drop, H climb. Manual movement/look cancels.\n\
            Map: B bot, T target, ? unknown, . floor, # wall, ~ water, ! hazard\n\
@@ -393,6 +397,17 @@ impl SimInput {
         }
 
         match key.code {
+            KeyCode::Char('o' | 'O') if key.kind == KeyEventKind::Press => {
+                self.nav_commands.push(Command::Look)
+            }
+            KeyCode::F(n @ 1..=4) if key.kind == KeyEventKind::Press => {
+                self.nav_commands.push(match n {
+                    1 => Command::Scan(ScanPattern::Horizon),
+                    2 => Command::Scan(ScanPattern::Ground),
+                    3 => Command::Scan(ScanPattern::Surroundings),
+                    _ => Command::Wait,
+                });
+            }
             KeyCode::Char('t' | 'T') if key.kind == KeyEventKind::Press => {
                 self.nav_commands.push(Command::Select)
             }

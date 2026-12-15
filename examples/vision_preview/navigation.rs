@@ -4,12 +4,13 @@ use litmus_engine::action::TickContext;
 use litmus_engine::ipc::proto::v1::{BotActionFrame, BotTickState, PaletteSync};
 use litmus_engine::nav::{BlockPos, GaitPolicy, MoveProfile, NavPlanner, PathStep, PlanResult};
 use litmus_engine::operation::{
-    InterruptReason, MoveToRequest, OperationContext, OperationFailure, OperationStatus,
-    PathFollower,
+    InterruptReason, LookAtRequest, MoveToRequest, OperationContext, OperationFailure,
+    OperationStatus, PathFollower, ScanPattern, ScanRequest, StationaryProgress, WaitRequest,
 };
 use litmus_engine::reflex::InterruptionReport;
 use litmus_engine::runtime::{
-    Advancement, BotActor, BotId, PreviewError, PreviewRun, RuntimeOutput, WorldView,
+    Advancement, BotActor, BotId, OperationProgress, OperationRequest, PreviewError, PreviewRun,
+    RuntimeOutput, WorldView,
 };
 use litmus_engine::vision::{FogOfWar, LocalChunkGrid, NavPalette, RetinaTable, TrackedEntity};
 
@@ -19,6 +20,9 @@ pub enum Command {
     Plan,
     Execute,
     Dynamic,
+    Look,
+    Scan(ScanPattern),
+    Wait,
     Cancel,
     ToggleMap,
     ToggleWater,
@@ -182,7 +186,16 @@ impl Navigation {
             None
         };
         for cmd in commands {
-            if manual && matches!(cmd, Command::Execute | Command::Dynamic) {
+            if manual
+                && matches!(
+                    cmd,
+                    Command::Execute
+                        | Command::Dynamic
+                        | Command::Look
+                        | Command::Scan(_)
+                        | Command::Wait
+                )
+            {
                 self.message = "Release manual controls and turn off toggles before running".into();
             } else if let Some(frame) = self.command(cmd) {
                 stop = Some(frame);
@@ -200,6 +213,31 @@ impl Navigation {
             }
             Command::Cancel => return self.cancel("Cancelled"),
             _ if self.active() => self.message = "Busy: Backspace to cancel first".into(),
+            Command::Look | Command::Scan(_) | Command::Wait => {
+                let request = match cmd {
+                    Command::Look => {
+                        let Some(target) = self.target else {
+                            self.message = "Press T to select a target".into();
+                            return None;
+                        };
+                        OperationRequest::LookAt(LookAtRequest::point(target.feet_center()))
+                    }
+                    Command::Scan(pattern) => OperationRequest::Scan(ScanRequest::new(pattern)),
+                    Command::Wait => OperationRequest::Wait(WaitRequest { ticks: 40 }),
+                    _ => unreachable!(),
+                };
+                match self
+                    .actor
+                    .start_operation(self.actor.control_epoch(), request)
+                {
+                    Err(reason) => self.message = format!("Rejected: {reason:?}"),
+                    Ok(_) => {
+                        self.preview = None;
+                        self.message = self
+                            .progress_label(feet(self.state().unwrap()), OperationStatus::Running);
+                    }
+                }
+            }
             Command::ToggleWater => {
                 self.land_only = !self.land_only;
                 self.preview = None;
@@ -370,6 +408,13 @@ impl Navigation {
             if out.result.is_some() || self.actor.active_execution().is_some() {
                 let status = out.result.map_or(OperationStatus::Running, |r| r.status);
                 self.message = self.progress_label(pos, status);
+                if let Some(summary) = out.scan_summary {
+                    self.message += &format!(
+                        " | entities={}{}",
+                        summary.entities_seen.len(),
+                        if summary.truncated { "+" } else { "" }
+                    );
+                }
                 if out.result.is_some() {
                     self.preview = None;
                 }
@@ -384,6 +429,32 @@ impl Navigation {
     }
 
     fn progress_label(&self, pos: BlockPos, status: OperationStatus) -> String {
+        if let Some(OperationProgress::Stationary(progress)) = self.actor.operation_progress() {
+            let detail = match progress {
+                StationaryProgress::Wait { remaining, total } => {
+                    format!("Wait {remaining}/{total}t left")
+                }
+                StationaryProgress::LookAt { error_deg, .. } => {
+                    format!("LookAt | error={error_deg:.1} deg")
+                }
+                StationaryProgress::Scan {
+                    pattern,
+                    completed,
+                    total,
+                    dwell,
+                    required,
+                    restoring,
+                } => {
+                    let phase = if restoring && status == OperationStatus::Running {
+                        "restoring".into()
+                    } else {
+                        format!("dwell={dwell}/{required}")
+                    };
+                    format!("Scan {pattern:?} | {completed}/{total} views | {phase}")
+                }
+            };
+            return format!("{detail} | {status:?}");
+        }
         if let Some(p) = self.actor.movement_progress() {
             let label = match status {
                 OperationStatus::Running => format!("{:?}", p.phase),

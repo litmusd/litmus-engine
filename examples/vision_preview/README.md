@@ -21,6 +21,14 @@ cargo run --release --example vision_preview -- --socket /path/to/litmus.sock --
 
 Watch `Epoch` and `Run #` on the controls row. `Armed` means the actor has not yet accepted an execution. Pause, arm **B**, then step once: a valid target should produce a run ID. **Backspace** should cancel immediately even while frozen. The epoch advances, the HUD shows the cancelled ID, and the next run gets a new ID. A manual camera turn should also stop the old movement without waiting for a tick. After an interruption, the last execution should remain interrupted even if the reflex later recovers. Resume the server before exiting.
 
+## Camera and wait operations
+
+Release manual controls and turn off movement/held toggles first. These operations start from the latest observation, discard any fixed-path preview and keep the selected target. Backspace or manual takeover cancels them. A reflex can interrupt them even while frozen.
+
+- **T**, turn away, then **O**: aim at the selected feet position. Completion confirms orientation, not line of sight. **B** still requires a visible, standable goal.
+- **Tab**, then **F2**: inspect nearby ground at 55° down and watch the fog map change. **F1** scans the horizon at 12° down. **F3** combines ground then horizon. Each sweep visits five directions, dwelling for two confirmed advancing observations each. The camera returns to its original orientation on success, not on cancellation or interruption. `entities=64+` means the scan saw more distinct entities than the summary retained. Current visibility always reflects the latest view only.
+- **F4**: wait 40 simulated ticks. Pause with **P** and single-step with **]** to check the countdown. Frozen observations refresh vision without advancing the operation.
+
 ## Execution notes (1.4–1.5)
 
 Fixed and dynamic runs check the current step and two upcoming steps, deferring later checks during a committed jump/drop. Dynamic defaults: 4,000 A* expansions per search, three recovery replans, 100 ticks without completing a step and 600 ticks overall. Productive partial segments continue separately. The HUD reports recovery count, remaining ticks, continuation count and the last failure. Frozen observations do not advance the clock.

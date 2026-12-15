@@ -139,7 +139,7 @@ impl Display {
         line(
             1,
             &format!(
-                "{}H water:{} | T target | Y plan | Enter fixed | B dynamic | Backspace stop | Tab map | P pause | ] step | Q quit",
+                "{}H water:{} T target Y plan Enter fixed B move O look F1-3 scan F4 wait Backspace stop Tab map P pause ] step Q quit",
                 if frozen { "FROZEN | " } else { "" },
                 if nav.profile().allow_water {
                     "ON"

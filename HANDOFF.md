@@ -1,6 +1,6 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume at Stage 2.6: basic operations.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control, 2.3 integrated reflexes, 2.4 added personal perception and 2.5 migrated the live `vision_preview` to the actor. The engine binary remains a placeholder. No Go backend exists yet.
+**Resume at Stage 2.7: runtime verification.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control, 2.3 integrated reflexes, 2.4 added personal perception, 2.5 migrated the live `vision_preview` to the actor and 2.6 added LookAt, Scan and Wait. The engine binary remains a placeholder. No Go backend exists yet.
 
 ### Runtime execution note
 
@@ -9,8 +9,9 @@
 - Capture `control_epoch()` when requesting a decision. `start_operation(epoch, request)` returns a bot-scoped execution ID. Normal ticks, completion and failure preserve the epoch. Cancellation, `abort_control_epoch(epoch)`, reset and new reflex incidents invalidate old decisions. Epoch abort never overrides active recovery. Privileged reset clears perception, pending signals, reflexes and clock, not the execution counter. Tokens are scoped to the actor lifetime; session replacement is a Stage 3 concern.
 - `RuntimeOutput` separates terminal `result` from `reflex_started` and `reflex_report`. A recovery may be preempted by a new incident in one frame. Interrupted operations never resume. Check `navigation_blocked()` even if `active_reflex()` is empty after timeout.
 - The live preview forwards ordered events and world observations to one actor. `arm_preview` defers fixed or dynamic admission until the next advancing observation after reflex arbitration. An armed request has no execution ID. The adapter owns manual controls, selection, debug planning, HUD and IPC. Offline `--demo` is a separate free camera.
-- 2.5 verification: 108 tests passed including 24 runtime and 19 preview tests. The offline slab test exercised both execution modes and manual takeover. Doc tests, Clippy, release preview build and ASCII/ANSI smoke passed. Live Minecraft movement, water physics and recovery timing remain unverified here.
-- Next: check for live feedback and propose 2.6 (look, scan and wait) before coding.
+- `OperationRequest` also supports stationary operations: LookAt (point or absolute angles), Scan (Horizon/Ground/Surroundings), Wait (1–1,200 simulated ticks). `operation_progress()` exposes progress. Successful scans return `RuntimeOutput.scan_summary` with up to 64 distinct sightings, not permanent visibility. Preview: O looks at T selection; F1–F3 scan; F4 waits 40 ticks.
+- 2.6 verification: 118 tests passed including 28 runtime and 21 preview tests. The offline slab test verified fog growth, restored orientation and bounded scan sightings. Doc tests, Clippy, release preview build and ASCII/ANSI smoke passed. Live Minecraft camera response, movement, water physics and recovery timing remain unverified here.
+- Next: check for live feedback and propose 2.7 (runtime verification) before coding.
 
 ## Start here in a new harness
 
@@ -21,7 +22,7 @@
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.6 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
+> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.7 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
 
 ## What we're building and why
 

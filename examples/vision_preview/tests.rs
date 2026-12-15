@@ -77,6 +77,56 @@ fn preview() -> (Navigation, HitGrid) {
 }
 
 #[test]
+fn stationary_keys_use_actor_progress_and_manual_takeover() {
+    for (key, label) in [
+        (KeyCode::Char('o'), "LookAt"),
+        (KeyCode::F(1), "Horizon"),
+        (KeyCode::F(2), "Ground"),
+        (KeyCode::F(3), "Surroundings"),
+        (KeyCode::F(4), "Wait"),
+    ] {
+        let (mut nav, grid) = preview();
+        let mut input = SimInput::new(true);
+        input.handle_key(KeyEvent::new(key, KeyModifiers::NONE), Instant::now());
+        nav.input(false, input.nav_commands.drain(..));
+        assert!(
+            nav.active() && nav.message.contains(label),
+            "{}",
+            nav.message
+        );
+        assert!(nav.preview.is_none());
+        let frame = nav
+            .observe(bot(2, 0), &grid, Advancement::Realtime)
+            .unwrap();
+        assert_eq!(frame.has_look, label != "Wait");
+        let stop = nav.input(true, [Command::Wait].into_iter()).unwrap();
+        assert!(!stop.has_look && !nav.active());
+        assert!(
+            nav.observe(bot(3, 0), &grid, Advancement::Realtime)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn look_reacquires_selected_point_without_admitting_hidden_walk() {
+    let (mut nav, _) = preview();
+    let blank = HitGrid::new(4, 4);
+    nav.observe(bot(2, 0), &blank, Advancement::Realtime);
+    nav.input(false, [Command::Look].into_iter());
+    let frame = nav
+        .observe(bot(3, 0), &blank, Advancement::Realtime)
+        .unwrap();
+    let mut turned = bot(4, 0);
+    turned.yaw = frame.yaw;
+    turned.pitch = frame.pitch;
+    nav.observe(turned, &blank, Advancement::Realtime);
+    assert!(nav.message.contains("Completed"));
+    nav.input(false, [Command::Dynamic].into_iter());
+    assert!(nav.message.contains("TargetNotVisible"));
+}
+
+#[test]
 fn key_sequence_runs_once_and_keeps_following_out_of_view() {
     let (mut nav, grid) = preview();
     let mut keys = SimInput::new(true);
