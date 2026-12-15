@@ -3,7 +3,7 @@
 use litmus_engine::action::TickContext;
 use litmus_engine::control::BotActionBuilder;
 use litmus_engine::ipc::proto::v1::{BotActionFrame, BotTickState, PaletteSync};
-use litmus_engine::nav::{BlockPos, GaitPolicy, NavPlanner, PathStep, PlanResult};
+use litmus_engine::nav::{BlockPos, GaitPolicy, MoveProfile, NavPlanner, PathStep, PlanResult};
 use litmus_engine::skill::{
     MoveTo, MoveToRequest, PathFollower, Skill, SkillContext, SkillFailure, SkillStatus,
 };
@@ -17,6 +17,7 @@ pub enum Command {
     Dynamic,
     Cancel,
     ToggleMap,
+    ToggleWater,
 }
 
 /// Carpet can keep sending server observations while the simulation is paused.
@@ -81,6 +82,7 @@ pub struct Navigation {
     paused_ticks: u64,
     pub message: String,
     pub show_map: bool,
+    land_only: bool,
     pub output: Option<BotActionFrame>,
 }
 
@@ -112,6 +114,13 @@ impl Navigation {
             self.fog.clear();
         }
         FogRayVisitor::new(&mut self.fog, &self.palette)
+    }
+
+    pub fn profile(&self) -> MoveProfile {
+        MoveProfile {
+            allow_water: !self.land_only,
+            ..PathFollower::walking_profile(GaitPolicy::Walk)
+        }
     }
 
     pub fn active(&self) -> bool {
@@ -178,6 +187,11 @@ impl Navigation {
             Command::ToggleMap => self.show_map = !self.show_map,
             Command::Cancel => return self.cancel("Cancelled"),
             _ if self.active() => self.message = "Busy: Backspace to cancel first".into(),
+            Command::ToggleWater => {
+                self.land_only = !self.land_only;
+                self.preview = None;
+                self.message = "Water policy changed | Y: preview | B: dynamic".into();
+            }
             Command::Select => {
                 self.preview = None;
                 self.target = None;
@@ -212,7 +226,7 @@ impl Navigation {
             self.armed = Some(cmd);
             return Ok("Armed: waiting for next server tick".into());
         }
-        let profile = PathFollower::walking_profile(GaitPolicy::Walk);
+        let profile = self.profile();
         let (steps, partial, description) = match self
             .planner
             .plan(&self.fog, start, target, 0, &profile)
@@ -299,12 +313,15 @@ impl Navigation {
                 return self.cancel(&err);
             }
             self.paused_ticks = 0;
+            let profile = self.profile();
             let run = if matches!(mode, Command::Dynamic) {
-                MoveTo::start(MoveToRequest::walking(self.target.unwrap()), &ctx)
-                    .map(|m| Run::Dynamic(Box::new(m)))
+                let request = MoveToRequest {
+                    profile,
+                    ..MoveToRequest::walking(self.target.unwrap())
+                };
+                MoveTo::start(request, &ctx).map(|m| Run::Dynamic(Box::new(m)))
             } else {
                 let preview = self.preview.as_ref().unwrap();
-                let profile = PathFollower::walking_profile(GaitPolicy::Walk);
                 PathFollower::new(pos, preview.steps.clone(), &profile)
                     .map(|f| Run::Fixed(Box::new(f)))
             };

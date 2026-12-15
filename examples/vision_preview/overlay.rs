@@ -140,8 +140,13 @@ impl Display {
         line(
             1,
             &format!(
-                "{}T target | Y plan | Enter fixed | B dynamic | Backspace stop | Tab map | WASD/look override | P pause | ] step | Q quit",
-                if frozen { "FROZEN | " } else { "" }
+                "{}H water:{} | T target | Y plan | Enter fixed | B dynamic | Backspace stop | Tab map | P pause | ] step | Q quit",
+                if frozen { "FROZEN | " } else { "" },
+                if nav.profile().allow_water {
+                    "ON"
+                } else {
+                    "OFF"
+                }
             ),
         )?;
         let hit = grid.get(grid.width() / 2, grid.height() / 2);

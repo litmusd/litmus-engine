@@ -111,7 +111,8 @@ impl Action for MoveStraight {
                 strafe: 0.0,
                 sneak,
                 sprint,
-                jump,
+                // The planned surface and dry bank can be level while the body is submerged.
+                jump: jump || (ctx.state.in_water && pos[1] < self.target[1]),
             },
             yaw,
             0.0,
@@ -162,7 +163,7 @@ impl Action for JumpUp {
 
         let yaw = horizontal_yaw_to(pos, center);
         let should_jump =
-            ctx.state.on_ground && pos[1] < self.target.y as f64 - 0.1 && dist <= 1.35;
+            (ctx.state.on_ground || ctx.state.in_water) && pos[1] < center[1] - 0.1 && dist <= 1.35;
         let sprint = matches!(self.gait, GaitPolicy::Sprint | GaitPolicy::SprintJump)
             && ctx.can_sprint()
             && dist > 0.6;
@@ -474,7 +475,14 @@ impl Action for Swim {
         let horiz = (center[0] - pos[0]).hypot(center[2] - pos[2]);
         let dy = self.target.y as f64 - pos[1];
 
-        if horiz <= 0.45 && dy.abs() <= 0.55 {
+        // A horizontal surface waypoint can refer to the air cell over water.
+        // Floating feet are below it; don't wait to stand on the surface.
+        let BlockPos { x, y, z } = self.target;
+        let floating = ctx.state.in_water
+            && (0.0..=1.5).contains(&dy)
+            && ctx.fog.get(x, y, z).is_passable()
+            && ctx.fog.get(x, y - 1, z).is_water();
+        if horiz <= 0.45 && (dy.abs() <= 0.55 || floating) {
             emit_clean_stop(out);
             return ActionStatus::Succeeded;
         }

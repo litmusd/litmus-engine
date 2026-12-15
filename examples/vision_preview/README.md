@@ -15,6 +15,8 @@ cargo run --release --example vision_preview -- --socket /path/to/litmus.sock --
 5. **B** after **T** runs dynamic `MoveTo` instead. **Y** is optional: B calculates a fresh route on the next advancing observation. The HUD and map follow each replacement route. Try revealing an obstruction with a known detour. **Enter** stops and reports the invalid step; **B** stops, then replans on the next tick. Unseen changes cannot be detected until observed.
 6. **Backspace** stops either mode; movement or look controls take over manually. **P** pauses/resumes the server and **]** requests a single step (Carpet; affects everyone on that server). Resume before quitting with **Q**.
 
+**H** toggles water traversal when idle and discards the old preview. It defaults to **on** only in this tool. Select a visible, standable destination on the other bank. Look around to observe the crossing, then compare **Y** with water on and off. Water steps use `~`; enabling water does not permit swimming through unknown terrain. Test the route with **Enter** or **B**.
+
 ## Execution notes (1.4–1.5)
 
 Fixed and dynamic runs check the current step and two upcoming steps, deferring later checks during a committed jump/drop. Dynamic defaults: 4,000 A* expansions per search, three recovery replans, 100 ticks without completing a step and 600 ticks overall. Productive partial segments continue separately. The HUD reports recovery count, remaining ticks, continuation count and the last failure. Frozen observations do not advance the clock. External emergency handling is outside these stages.

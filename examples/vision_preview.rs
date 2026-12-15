@@ -223,6 +223,7 @@ fn print_usage() {
            V                 Respawn if dead (live bot)\n\
            T / Y / Enter     Select block top from any face / preview path / run once (live bot)\n\
            Backspace / Tab   Cancel path / toggle personal fog map (live bot)\n\
+           H                 Toggle water traversal when idle (default: on)\n\
            Path: * walk, ^ up, v drop, H climb. Manual movement/look cancels.\n\
            Map: B bot, T target, ? unknown, . floor, # wall, ~ water, ! hazard\n\
            B                 Dynamic MoveTo: plan and replan to the T target (live bot)\n\
@@ -396,6 +397,9 @@ impl SimInput {
             }
             KeyCode::Char('b' | 'B') if key.kind == KeyEventKind::Press => {
                 self.nav_commands.push(Command::Dynamic)
+            }
+            KeyCode::Char('h' | 'H') if key.kind == KeyEventKind::Press => {
+                self.nav_commands.push(Command::ToggleWater)
             }
             KeyCode::Enter if key.kind == KeyEventKind::Press => {
                 self.nav_commands.push(Command::Execute)

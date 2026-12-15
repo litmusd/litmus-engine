@@ -12,6 +12,8 @@ fn bot(tick: u64, z: i32) -> Box<v1::BotTickState> {
         z: z as f64 + 0.5,
         is_alive: true,
         on_ground: true,
+        health: 20.0,
+        air: 300,
         ..Default::default()
     })
 }
@@ -233,6 +235,44 @@ fn dynamic_does_not_require_preview_or_spend_paused_ticks() {
     nav.observe(bot(704, 2), &grid, true);
     assert!(nav.message.contains("Arrived"));
     assert!(!nav.active());
+}
+
+#[test]
+fn water_toggle_controls_preview_and_both_runs_cross_to_dry_ground() {
+    for mode in [Command::Execute, Command::Dynamic] {
+        let (mut nav, grid) = preview();
+        nav.fog.set(0, 63, 1, NavCell::Water);
+        let mut input = SimInput::new(true);
+        input.handle_key(
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+            Instant::now(),
+        );
+        nav.input(false, input.nav_commands.drain(..), &grid);
+        assert!(!nav.profile().allow_water && nav.preview.is_none());
+        nav.input(false, [Command::Plan].into_iter(), &grid);
+        assert!(nav.message.contains("Unreachable"));
+        nav.input(
+            false,
+            [Command::ToggleWater, Command::Plan, mode].into_iter(),
+            &grid,
+        );
+        assert!(nav.profile().allow_water);
+        let enter = nav.observe(bot(2, 0), &grid, true).unwrap();
+        assert!(enter.forward > 0.0 && enter.jump);
+        let mut floating = bot(3, 1);
+        floating.y = 62.75;
+        floating.in_water = true;
+        floating.on_ground = false;
+        assert_eq!(
+            nav.observe(floating.clone(), &grid, true).unwrap().forward,
+            0.0
+        );
+        floating.server_tick += 1;
+        let exit = nav.observe(floating, &grid, true).unwrap();
+        assert!(exit.forward > 0.0 && exit.jump);
+        nav.observe(bot(5, 2), &grid, true);
+        assert!(!nav.active() && nav.message.contains("Arrived"));
+    }
 }
 
 #[test]
