@@ -1,10 +1,11 @@
-use super::BotId;
+use super::{BotId, ObservedEntity};
 use crate::control::BotActionBuilder;
 use crate::ipc::proto::v1::BotActionFrame;
 use crate::nav::{BlockPos, GaitPolicy, PathStep};
 use crate::operation::{
-    InterruptReason, MoveTo, MoveToProgress, MoveToRequest, Operation, OperationContext,
-    OperationRejection, OperationStatus, PathFollower,
+    InterruptReason, LookAtRequest, MoveTo, MoveToProgress, MoveToRequest, Operation,
+    OperationContext, OperationRejection, OperationStatus, PathFollower, ScanRequest, Stationary,
+    StationaryProgress, WaitRequest,
 };
 use crate::reflex::{InterruptionReport, OperationKind};
 
@@ -47,6 +48,55 @@ pub enum PreviewError {
 #[derive(Clone, Copy, Debug)]
 pub enum OperationRequest {
     MoveTo(MoveToRequest),
+    Wait(WaitRequest),
+    LookAt(LookAtRequest),
+    Scan(ScanRequest),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum OperationProgress {
+    MoveTo(MoveToProgress),
+    Stationary(StationaryProgress),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ScanSighting {
+    pub entity_id: i32,
+    pub position: [f32; 3],
+    pub source_tick: u64,
+    pub observed_tick: u64,
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub struct ScanSummary {
+    pub viewpoints_completed: u8,
+    /// Latest sighting for each of the first 64 distinct visible entities.
+    pub entities_seen: Vec<ScanSighting>,
+    pub truncated: bool,
+}
+
+impl ScanSummary {
+    fn record(&mut self, tick: u64, entities: &[ObservedEntity]) {
+        for obs in entities {
+            let sighting = ScanSighting {
+                entity_id: obs.entity.entity_id,
+                position: obs.entity.pos,
+                source_tick: obs.source_tick,
+                observed_tick: tick,
+            };
+            if let Some(old) = self
+                .entities_seen
+                .iter_mut()
+                .find(|s| s.entity_id == sighting.entity_id)
+            {
+                *old = sighting;
+            } else if self.entities_seen.len() < 64 {
+                self.entities_seen.push(sighting);
+            } else {
+                self.truncated = true;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +132,8 @@ pub struct OperationResult {
 #[derive(Default, Debug, PartialEq)]
 pub struct RuntimeOutput {
     pub control: Option<BotActionFrame>,
+    /// Delivered with a successful Scan result only. Not current visibility.
+    pub scan_summary: Option<ScanSummary>,
     /// Only terminal statuses are emitted, once per accepted operation.
     pub result: Option<OperationResult>,
     /// A new incident, including escalation from another recovery.
@@ -98,6 +150,11 @@ pub(super) struct Execution {
 enum Run {
     Dynamic(Box<MoveTo>, u64),
     Fixed(Box<PathFollower>),
+    Stationary {
+        op: Stationary,
+        offset: u64,
+        summary: Option<ScanSummary>,
+    },
 }
 
 impl Execution {
@@ -107,16 +164,28 @@ impl Execution {
         ctx: &OperationContext<'_>,
         now: u64,
     ) -> Result<Self, StartError> {
-        let operation = match request {
-            OperationRequest::MoveTo(req) => {
-                MoveTo::start(req, ctx).map_err(StartError::Rejected)?
+        // Operations use the admission server tick as their simulation clock origin.
+        let offset = ctx.tick.state.server_tick - now;
+        let stationary = |op: Result<Stationary, OperationRejection>, summary| {
+            op.map(|op| Run::Stationary {
+                op,
+                offset,
+                summary,
+            })
+            .map_err(StartError::Rejected)
+        };
+        let run = match request {
+            OperationRequest::MoveTo(req) => Run::Dynamic(
+                Box::new(MoveTo::start(req, ctx).map_err(StartError::Rejected)?),
+                offset,
+            ),
+            OperationRequest::Wait(req) => stationary(Stationary::wait(req, ctx), None)?,
+            OperationRequest::LookAt(req) => stationary(Stationary::look(req, ctx), None)?,
+            OperationRequest::Scan(req) => {
+                stationary(Stationary::scan(req, ctx), Some(ScanSummary::default()))?
             }
         };
-        Ok(Self {
-            id,
-            // MoveTo measures time from the raw admission tick, not actor creation.
-            run: Run::Dynamic(Box::new(operation), ctx.tick.state.server_tick - now),
-        })
+        Ok(Self { id, run })
     }
 
     pub fn fixed(
@@ -138,6 +207,14 @@ impl Execution {
         match &mut self.run {
             Run::Dynamic(m, _) => (OperationKind::MoveTo, m.as_mut()),
             Run::Fixed(f) => (OperationKind::FixedPath, f.as_mut()),
+            Run::Stationary { op, .. } => (
+                match op.progress() {
+                    StationaryProgress::Wait { .. } => OperationKind::Wait,
+                    StationaryProgress::LookAt { .. } => OperationKind::LookAt,
+                    StationaryProgress::Scan { .. } => OperationKind::Scan,
+                },
+                op,
+            ),
         }
     }
 
@@ -145,6 +222,15 @@ impl Execution {
         match &self.run {
             Run::Dynamic(m, _) => m.follower(),
             Run::Fixed(f) => Some(f),
+            Run::Stationary { .. } => None,
+        }
+    }
+
+    pub fn progress(&self) -> Option<OperationProgress> {
+        match &self.run {
+            Run::Dynamic(m, _) => Some(OperationProgress::MoveTo(m.progress())),
+            Run::Fixed(_) => None,
+            Run::Stationary { op, .. } => Some(OperationProgress::Stationary(op.progress())),
         }
     }
 
@@ -152,11 +238,31 @@ impl Execution {
         &mut self,
         now: u64,
         ctx: &OperationContext<'_>,
+        entities: &[ObservedEntity],
         out: &mut BotActionBuilder,
-    ) -> (OperationStatus, Option<MoveToProgress>) {
+    ) -> (OperationStatus, Option<ScanSummary>) {
         match &mut self.run {
-            Run::Dynamic(m, offset) => (m.tick_at(*offset + now, ctx, out), Some(m.progress())),
+            Run::Dynamic(m, offset) => (m.tick_at(*offset + now, ctx, out), None),
             Run::Fixed(f) => (f.tick(ctx, out), None),
+            Run::Stationary {
+                op,
+                offset,
+                summary,
+            } => {
+                let status = op.tick_at(*offset + now, ctx, out);
+                if let Some(evidence) = summary {
+                    evidence.record(ctx.tick.state.server_tick, entities);
+                    if let StationaryProgress::Scan { completed, .. } = op.progress() {
+                        evidence.viewpoints_completed = completed;
+                    }
+                }
+                let result = if status == OperationStatus::Completed {
+                    summary.take()
+                } else {
+                    None
+                };
+                (status, result)
+            }
         }
     }
 

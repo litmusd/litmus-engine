@@ -1,7 +1,7 @@
 use super::clock::{Advancement, BotClock};
 use super::execution::{
-    CancelError, ControlEpoch, Execution, ExecutionId, OperationRequest, RuntimeOutput, StartError,
-    StopError,
+    CancelError, ControlEpoch, Execution, ExecutionId, OperationProgress, OperationRequest,
+    RuntimeOutput, StartError, StopError,
 };
 use super::perception::BotPerception;
 use super::{BotObservation, Observation, PerceptionDebug, PreviewError, PreviewRun, WorldView};
@@ -25,7 +25,7 @@ pub struct BotActor {
     active: Option<Execution>,
     pending: Option<PreviewRun>,
     preview_error: Option<PreviewError>,
-    progress: Option<MoveToProgress>,
+    progress: Option<OperationProgress>,
     last_execution: u64,
     generation: u64,
 }
@@ -88,6 +88,13 @@ impl BotActor {
 
     /// Includes the final sample on the tick that completed or failed a MoveTo.
     pub fn movement_progress(&self) -> Option<MoveToProgress> {
+        match self.progress {
+            Some(OperationProgress::MoveTo(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn operation_progress(&self) -> Option<OperationProgress> {
         self.progress
     }
 
@@ -175,7 +182,7 @@ impl BotActor {
         let id = self.next_id();
         self.active = Some(Execution::start(id, request, &ctx, self.clock.now())?);
         self.last_execution = id.1;
-        self.progress = None;
+        self.progress = self.active.as_ref().and_then(Execution::progress);
         Ok(id)
     }
 
@@ -332,6 +339,7 @@ impl BotActor {
                 result,
                 reflex_started: started,
                 reflex_report: frame.report,
+                scan_summary: None,
             };
         }
         if !state.is_alive
@@ -356,8 +364,8 @@ impl BotActor {
             visibility: &self.perception.visibility,
         };
         let mut out = BotActionBuilder::new(self.id.0);
-        let (status, progress) = active.tick(now, &ctx, &mut out);
-        self.progress = progress;
+        let (status, scan_summary) = active.tick(now, &ctx, &self.perception.entities, &mut out);
+        self.progress = active.progress();
         let result = if status == OperationStatus::Running {
             self.active = Some(active);
             None
@@ -367,6 +375,7 @@ impl BotActor {
         RuntimeOutput {
             control: (!out.is_empty()).then(|| out.build()),
             result,
+            scan_summary,
             ..Default::default()
         }
     }

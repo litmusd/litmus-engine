@@ -461,6 +461,51 @@ mod actor_perception {
     }
 
     #[test]
+    fn surroundings_scan_expands_fog_and_reports_transient_entities_only_once() {
+        use litmus_engine::operation::{ScanPattern, ScanRequest};
+        let slab = scene();
+        let (arena, mirror) = slab.open_mirror();
+        let entities: Vec<_> = (100..165)
+            .map(|id| tracked(id, "cow", [0.5, 64.0, 4.5], 0.6, 1.8))
+            .collect();
+        let world = WorldView {
+            terrain: &LocalChunkGrid::snapshot(&mirror, &arena, 0, 0.5, 0.5),
+            entities: &entities,
+            palette: &NavPalette::default(),
+            retina: &RetinaTable::default(),
+        };
+        let mut actor = BotActor::new(BotId(1));
+        let mut pose = (180.0, 0.0);
+        actor.tick_world(state(1, 1, pose.0, pose.1), &world, Advancement::Realtime);
+        assert!(actor.perception_debug().unwrap().fog.get(0, 63, 1).is_unknown());
+        actor.start_operation(actor.control_epoch(), OperationRequest::Scan(
+            ScanRequest::new(ScanPattern::Surroundings),
+        )).unwrap();
+        for tick in 2..80 {
+            let out = actor.tick_world(state(1, tick, pose.0, pose.1), &world, Advancement::Realtime);
+            let control = out.control.unwrap();
+            pose = (control.yaw, control.pitch);
+            if let Some(summary) = out.scan_summary {
+                assert_eq!(out.result.unwrap().status, OperationStatus::Completed);
+                assert_eq!(summary.viewpoints_completed, 10);
+                assert!(summary.truncated);
+                assert_eq!(summary.entities_seen.len(), 64);
+                for (index, sighting) in summary.entities_seen.iter().enumerate() {
+                    assert_eq!(sighting.entity_id, 100 + index as i32);
+                    assert_eq!(sighting.source_tick, 1);
+                    assert!(sighting.observed_tick > 1 && sighting.observed_tick < tick);
+                }
+                assert!(actor.observation().unwrap().visible_entities.is_empty());
+                let debug = actor.perception_debug().unwrap();
+                assert!(debug.fog.is_standable(0, 64, 1));
+                assert!(!debug.visibility.is_top_visible(BlockPos::new(0, 63, 1)));
+                return;
+            }
+        }
+        panic!("scan never produced a summary");
+    }
+
+    #[test]
     fn independent_scans_drive_move_to_and_reflexes_from_one_grid() {
         let slab = scene();
         let (arena, mirror) = slab.open_mirror();

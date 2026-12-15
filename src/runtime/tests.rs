@@ -6,6 +6,7 @@ use crate::vision::{BlockFace, HitGrid, NavCell, RayHit};
 
 mod perception;
 mod reflex;
+mod stationary;
 
 const GOAL: BlockPos = BlockPos::new(0, 64, 2);
 

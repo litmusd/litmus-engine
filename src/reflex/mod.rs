@@ -18,6 +18,9 @@ pub const RECOVERY_TICKS: u64 = 60;
 pub enum OperationKind {
     FixedPath,
     MoveTo,
+    Wait,
+    LookAt,
+    Scan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
