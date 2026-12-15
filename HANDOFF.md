@@ -1,14 +1,15 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume at Stage 2.4: personal perception.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control and 2.3 integrated reflexes. The runnable integration is still `vision_preview`, not the engine binary. No Go backend exists yet.
+**Resume at Stage 2.5: previewer migration.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control, 2.3 integrated reflexes and 2.4 added personal perception. The runnable integration is still `vision_preview`, not the engine binary. No Go backend exists yet.
 
 ### Runtime execution note
 
-- Call `ingest_events` with ordered batches before the corresponding or next coalesced `tick`. Each fresh synthetic observation updates private knowledge, then reflexes arbitrate before ordinary operations. Dimension changes clear fog; same-dimension respawn retains it. Frozen observations allow safety responses without spending simulation time.
+- Call `ingest_events` before the corresponding or next coalesced state. `tick_world(state, &world, advancement)` and trusted synthetic `tick` share validation, observation updates, reflexes and execution. Dimension changes clear fog; same-dimension respawn retains it. Frozen observations refresh perception without spending simulation time.
+- Supply a `WorldView` for the bot's current dimension and position. Share the immutable retina and palette; actors retain only their own camera buffers and knowledge. `observation()` exposes state and visible entities with source ticks. `perception_debug()` borrows hits, fog and visibility. Missing inventory is unknown; only a matching nonzero hash carries a snapshot forward.
 - Capture `control_epoch()` when requesting a decision. `start_operation(epoch, request)` returns a bot-scoped execution ID. Normal ticks, completion and failure preserve the epoch. Cancellation, `abort_control_epoch(epoch)`, reset and new reflex incidents invalidate old decisions. Epoch abort never overrides active recovery. Privileged reset clears perception, pending signals, reflexes and clock, not the execution counter. Tokens are scoped to the actor lifetime; session replacement is a Stage 3 concern.
 - `RuntimeOutput` separates terminal `result` from `reflex_started` and `reflex_report`. A recovery may be preempted by a new incident in one frame. Interrupted operations never resume. Check `navigation_blocked()` even if `active_reflex()` is empty after timeout.
-- 2.3 verification: 101 tests passed including 20 actor tests; doc tests, Clippy, release preview build and offline ASCII smoke passed. Live Minecraft movement, water physics and recovery timing remain unverified here.
-- Next: propose 2.4 (personal perception) before coding. Preview migration follows separately.
+- 2.4 verification: 105 tests passed including 22 runtime unit tests and two offline actor scans (`cargo test --locked --test vision_entity actor_perception`). Doc tests, Clippy, release preview build and offline ASCII smoke passed. Live Minecraft movement, water physics and recovery timing remain unverified here.
+- Next: propose 2.5 before coding. The live preview still scans and executes independently. Preserve manual controls, fixed-path debugging and pause/step behavior while migrating it to the actor.
 
 ## Start here in a new harness
 
@@ -19,7 +20,7 @@
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.4 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
+> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.5 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
 
 ## What we're building and why
 
