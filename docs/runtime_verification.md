@@ -66,6 +66,22 @@ RSS was 5,264 KiB at 100 ticks and 7,312 KiB (7.14 MiB) at **every** 10,000-tick
 
 A fourth population sweep immediately afterward counted batches exceeding 50 ms: 0/100 each at 1, 8, 32 and 64 actors; 100/100 at 128. This is a sequential compute threshold, not a live TPS result.
 
+## Interpreting navigation time and RAM
+
+The [navigation benchmark](../examples/runtime_bench.rs) times `actor.tick(obs)`, not an entire trip. The synthetic scene is a flat, five-block-wide corridor with a goal 24 blocks away and one forced detour. It supplies a 1×1 hit grid and preloads personal terrain. These are warm, repeated measurements, not live Minecraft latencies.
+
+| Repeat median | Included | Excluded |
+| --- | --- | --- |
+| Initial plan, 4.55 µs | First execution tick: local search, route reconstruction, follower setup and first action update | `start_operation`, including admission and planner construction |
+| Follow, 0.20 µs | One update on the existing route: normally validate three steps and advance one maneuver | Computing a new path, completing the route or simulating movement |
+| Replan, 4.29 µs | Next search tick with the existing planner | Earlier tick that observed the obstruction and stopped movement |
+
+The [planner](../src/nav/astar.rs) preallocates 64 × 32 × 64 node slots. Generation tags avoid clearing the full grid on most searches. Slots available are not nodes expanded. This run did not count expansions. A short guided search and [limited follower lookahead](../src/operation/path_follower.rs) explain why these timings are plausible. The small difference between planning and replanning is not evidence that replanning is generally cheaper.
+
+At a hypothetical 4 GHz, 0.20 µs corresponds to 800 cycles and 4.55 µs to 18,200. `Instant` measured elapsed time, not hardware cycles or instructions. Timer overhead matters for the shortest samples. The full-camera runs suggest perception dominates this scene, but subtracting different workloads is not a profiler breakdown.
+
+**The ~1.27 MiB slope is for warmed idle actors.** An active `MoveTo` owns additional search storage. Before sizing workers, measure admission separately, batch short follower updates, count expansions, and compare cold and reused planners on mazes, water, elevation changes, unreachable goals and budget exhaustion. Measure RSS with many simultaneous active planners and varied scenes. Collect hardware counters if available. These are [Stage 3 verification tasks](stage_3_plan.md), not completed experiments.
+
 ## Review and remaining risks
 
 - `BotActor` passes a compile-time `Send` check. It owns mutable perception and execution state; tick calls borrow world data and perform no socket I/O. The caller still supplies valid mappings and correctly scoped world views.

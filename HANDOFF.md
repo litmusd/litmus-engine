@@ -1,6 +1,12 @@
 # Litmus bot behavior — engineering handoff
 
-**Stage 2.7 verified offline; live checks pending.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control, 2.3 integrated reflexes, 2.4 added personal perception, 2.5 migrated the live `vision_preview` to the actor and 2.6 added LookAt, Scan and Wait. The engine binary remains a placeholder. No Go backend exists yet.
+**Resume at [Stage 3.1 — Engine Runtime Foundation](docs/stage_3_plan.md).** As of 2026-12-16, Stages 1 and 2 are implemented and verified offline. The [live checklist](examples/vision_preview/README.md#verification) is still pending. The runnable integration is `vision_preview`; the engine binary remains a placeholder. No worker pool, production gateway or Go backend exists yet.
+
+| Status | Where to start |
+| --- | --- |
+| Shipped in the checkout | Stage 1 perception, navigation and reflexes; Stage 2 single-bot runtime, manual preview and offline verification. See [implementation map](#what-is-implemented). |
+| Evidence | [120 tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md). These are serial offline results, not a concurrent or live capacity test. |
+| Next decision | Review the [3.1 scope and acceptance cases](docs/stage_3_plan.md#31-first-slice) before coding. The ten-substage roadmap is a proposal, not blanket approval. |
 
 ### Runtime execution note
 
@@ -10,19 +16,17 @@
 - `RuntimeOutput` separates terminal `result` from `reflex_started` and `reflex_report`. A recovery may be preempted by a new incident in one frame. Interrupted operations never resume. Check `navigation_blocked()` even if `active_reflex()` is empty after timeout.
 - The live preview forwards ordered events and world observations to one actor. `arm_preview` defers fixed or dynamic admission until the next advancing observation after reflex arbitration. An armed request has no execution ID. The adapter owns manual controls, selection, debug planning, HUD and IPC. Offline `--demo` is a separate free camera.
 - `OperationRequest` also supports stationary operations: LookAt (point or absolute angles), Scan (Horizon/Ground/Surroundings), Wait (1–1,200 simulated ticks). `operation_progress()` exposes progress. Successful scans return `RuntimeOutput.scan_summary` with up to 64 distinct sightings, not permanent visibility. Preview: O looks at T selection; F1–F3 scan; F4 waits 40 ticks.
-- 2.6 verification: 118 tests passed including 28 runtime and 21 preview tests. The offline slab test verified fog growth, restored orientation and bounded scan sightings. Doc tests, Clippy, release preview build and ASCII/ANSI smoke passed. Live Minecraft camera response, movement, water physics and recovery timing remain unverified here.
-- 2.7: 120 tests passed, including deterministic replay and interleaved actor verification. See [runtime verification](docs/runtime_verification.md) for release measurements, scope and outstanding risks. Check for live feedback before proposing Stage 3.
 
 ## Start here in a new harness
 
 1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
-2. **Check local history before starting.** At handoff the last implementation commit is `dc259fc`. The local `master` contains four implementation commits after the local `origin/master` reference (`af6d37e`): `e20d005`, `ae8441b`, `80731f5`, `dc259fc`, then this document. A new clone of the remote may lack these changes. If moving machines, transfer the local branch/history as well as the workspace instructions and schema checkout. Nothing was pushed as part of this handoff.
-3. From `litmus-engine`, run `git status --short --branch`, `git log -6 --oneline`, and `git merge-base --is-ancestor dc259fc HEAD` (expect exit 0). Inspect staged and unstaged changes in each repo you touch. Don't reset or overwrite existing work.
-4. Check for live feedback and inspect the current actor and tests before proposing the next substage. The Stage 2 outline below is the original roadmap, not approval for all remaining work.
+2. Check the checkout rather than assuming a particular branch or remote state. Reference points: `dc259fc` (Stage 1 integration), `91686d8` (shallow-water fix), `6c1639b` (Stage 2.6), `cfdda6e` (offline baseline), `494416c` (extended benchmark).
+3. From `litmus-engine`, run `git status --short --branch`, `git log -6 --oneline`, and `git merge-base --is-ancestor 494416c HEAD` (expect exit 0 on this history). If history differs, verify the runtime and benchmark sources before proceeding. Inspect staged and unstaged changes in each repo you touch. Don't reset or overwrite existing work.
+4. Check for live feedback. Read the verification record and Stage 3 plan, then inspect the current actor, IPC client and replay tests before proposing 3.1.
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md and the runtime verification record. Check for live feedback and propose the first Stage 3 slice with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
+> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md, docs/runtime_verification.md and docs/stage_3_plan.md in the engine repo. Check for live feedback and propose Stage 3.1 only, with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
 
 ## What we're building and why
 
@@ -39,7 +43,7 @@ The goal is autonomous Minecraft bots that act on **their own observations**, no
 ### Repositories and workflow
 
 - `litmus-engine/` (this repo): Rust perception, navigation, operations, reflexes, IPC client and previewer. `src/main.rs` still prints `Hello, world!`. Do not assume a production runtime exists.
-- `../litmus-mods/`: Java Minecraft server integration (`litmus-server`, Fabric/Carpet, Gradle). Read its `AGENTS.md` before changes. Preserve unrelated files; an untracked `eula=true` was present at handoff.
+- `../litmus-mods/`: Java Minecraft server integration (`litmus-server`, Fabric/Carpet, Gradle). Read its `AGENTS.md` before changes. Preserve unrelated files.
 - `../litmus-proto/`: canonical shared Protobuf schema, currently `litmus/server/v1/server.proto`. No Go↔engine behavior transport yet. Do not edit generated bindings. The Java server protocol and a future controller protocol are different boundaries.
 - Workspace references: `../architecture_plan.md`, `../architecture_plan_plain.md`, `../rust_vision_nav_design.md`. Older proposals mention `litmus-rust`, Tokio or features not yet built. Use the current checkout and the decisions below over older aspirational descriptions.
 - Workspace rules include: announce scope and verification before work; obtain approval for substantial new designs; no subagents or worktrees. Keep local commits focused (≤7 files each), with tests and docs, inspect both diffs before committing, and do a separate self-review. No push, history rewrite or new production dependency without authorization. Check the actual instructions for the full rules.
@@ -56,9 +60,9 @@ cargo build --locked --release --example vision_preview
 target/release/examples/vision_preview --demo --once --ascii
 ```
 
-Verified at `dc259fc`: **78 tests passed** including 16 previewer tests; doc tests passed (none defined), Clippy and release build passed, and the offline ASCII smoke test ran. `--all-targets` matters because the integration tests live partly inside the example. The workspace has pre-existing `cargo fmt --all -- --check` differences; format touched code without sweeping unrelated files. Rust Analyzer was unavailable in this environment; use Cargo checks as concrete evidence. No live server session was exercised for this handoff.
+Stage 2.7 baseline: **120 tests passed**, including 28 runtime unit tests and 21 previewer tests. `--all-targets` matters because some tests live inside the example. Doc tests, Clippy, release preview build and offline smoke checks passed. The workspace has pre-existing formatting differences; format touched code without sweeping unrelated files. See [benchmark commands and timing boundaries](docs/runtime_verification.md#repeat-measurements-and-single-actor-soak) before comparing results.
 
-### Manual check before or alongside Stage 2
+### Outstanding live checks
 
 See [the previewer guide](examples/vision_preview/README.md) for details. In an interactive terminal, set `LITMUS_AUTH_TOKEN` securely and substitute a running SHM-enabled server's socket and bot name:
 
@@ -79,24 +83,19 @@ cargo run --release --example vision_preview -- --socket /path/to/litmus.sock --
 | 1.3–1.4 | `src/operation/path_follower.rs`, `src/nav/rules.rs`, `src/nav/astar.rs` | Executes supplied walk, step-up, drop, climb and optionally swim steps. Checks active + next two steps against personal fog. In-flight jumps/drops prioritize a valid landing. `PathInvalidated` includes index, step and reason. Fixed-path completion does not prove goal arrival. No door, parkour or terrain-edit execution in this follower even though lower primitives exist. |
 | 1.5 | `src/operation/move_to.rs` | `MoveTo::start` admits a visible walking goal. Losing sight afterward is allowed. `tick`/`tick_at` runs local A*, follows, replans or continues partial segments; verifies arrival. Defaults: 4,000 expansions/search, three recovery replans, 100 ticks without step progress, 600 overall. Stuck recovery can avoid the failed first step without editing fog. Productive partial continuation does not spend retries. |
 | 1.6 | `src/reflex/`, `src/action/locomotion.rs` | Per-bot emergency arbitration. Process event batches and health/hurt-state changes; prioritize death/lifecycle reset, lava, low air, then damage. Damage stops the operation. At ≤80 air in water, rise until out or ≥120 air. Lava escape seeks a known adjacent bank or rises. Recovery capped at 60 simulated ticks; after timeout manual control remains available, navigation blocked until clear. Structured reports include operation kind, reason, position, ticks and outcome. Interrupted routes never auto-resume. |
+| 2.0–2.2 | `src/operation/`, `src/runtime/{actor,clock,execution}.rs` | Renamed the former `skill` API to `operation` without compatibility aliases. Synchronous single-owner actor, identified execution, simulated time, cancellation, epoch abort and reset. |
+| 2.3–2.4 | `src/runtime/{actor,perception,observation}.rs` | Ordered event ingestion and reflex-first arbitration; private camera buffers, fog, visibility, inventory and timestamped entity observations. |
+| 2.5–2.6 | `examples/vision_preview/`, `src/operation/stationary.rs` | Actor-backed fixed-path debugging and dynamic movement, manual takeover, LookAt, Scan and Wait. |
+| 2.7 | `tests/runtime_scenarios.rs`, `examples/runtime_bench.rs` | Deterministic replay, isolated versus interleaved execution, sequential population benchmark and single-actor soak. |
 | Integration today | `examples/vision_preview.rs`, `examples/vision_preview/navigation.rs`, `examples/vision_preview/overlay.rs`, `examples/vision_preview/tests.rs` | **Read `live_loop`, `Navigation::observe_world` and `BotActor::advance` first.** The example translates hotkeys and pause/step acknowledgements, renders actor observations and sends controls only in interactive mode. |
 
 Important defaults: `PathFollower::walking_profile` and `MoveToRequest::walking` forbid unknown traversal and default to **water off**. The **previewer** opts into water by default. `MoveProfile::direct` has more permissive planner defaults; don't substitute it for the operation profile. Only observed changes can invalidate terrain. Sparse rays can leave `?` gaps even on flat ground; consider deliberate camera inspection later, never hidden-world queries.
 
 ## Remaining L3 plan, in order
 
-### Stage 2 — Bot Runtime (original roadmap)
-
-**First slice to propose:** extract one synchronous, deterministic bot state machine into `src/runtime/` and drive it from synthetic ticks plus a thin previewer adapter. No threads, sockets or Go required for the first test. Keep the HUD, hotkeys, debug previews and manual input in the example; avoid maintaining a second independent control loop. Exact Rust types and file names below are proposals.
-
-1. **Ownership:** one logical `BotActor` per bot. Own private state, inventory snapshot, camera buffers, `FogOfWar`, `VisibilityFrame`, active operation, reflex controller, and execution IDs. Keep vision, navigation, actions and reflexes as ordinary modules inside it, not separate actors. `MoveTo` currently allocates its own planner per operation; evaluate reuse without redesigning public APIs prematurely.
-2. **Inputs and outputs:** typed local commands such as `StartOperation`, `CancelOperation`, `AbortControlEpoch`, `GetObservation`; server events, tick observations and generic lifecycle commands. Return at most one authoritative control frame per bot tick, plus typed observations and lifecycle events. Define bot/operation IDs, observation tick and control epoch. Reject stale commands after reset, cancellation or emergency; do not reject every response just because a tick elapsed.
-3. **Scheduling:** refresh private perception, prioritize reflexes, then advance one ordinary operation. Separate rejection from acceptance. Each accepted operation gets exactly one terminal result (`Completed`, `Failed`, `Cancelled` or `Interrupted`). A later recovery outcome must not be a second terminal result. Ensure clean release of sticky movement/held controls. Treat skipped ticks as elapsed time, not phantom actions; ignore duplicates and preserve pause semantics.
-4. **Acceptance:** replay a navigation run from ticks; prove two bots cannot share fog or commands; interrupt during replanning; race cancel with emergency; reject an old command after reset; ensure no duplicate terminal event or resumed movement. Preserve all previewer tests and live manual override. After the initial `MoveTo` slice, expose camera scan/look and wait primitives as operations where needed.
-
 ### Stage 3 — Engine Runtime and infrastructure
 
-- Agreed default: standard Rust threads and bounded channels, fixed worker pool, static bot-to-worker assignment initially. Logical actors are not OS threads. No Tokio or actor framework for now. Profile before adding complexity. Keep one writer per bot; coalesce replaceable observations, never silently lose critical events or terminal results.
+- Follow the [Stage 3 plan](docs/stage_3_plan.md): 3.1–3.4 concurrent runtime, 3.5–3.7 live engine, 3.8–3.10 recovery, diagnostics and verification. Start with dedicated standard Rust CPU threads, a fixed pool, static assignment and bounded channels. Keep one writer per bot; coalesce replaceable observations, never silently lose critical events or terminal results. Gateway I/O is a separate decision at 3.6; no Tokio dependency is approved.
 - **Supervisor:** bot registry, creation/removal, session invalidation, suspend/reset, shutdown and resynchronization. **Server Gateway:** auth, UDS reads/writes, request sequencing, subscriptions, reconnection. The current `LitmusClient` is blocking; ensure reads cannot starve outgoing stops. **World Mirror:** shared terrain mapping and palette/entity data, with validated SHM generations and efficient read-only local views. No per-ray actor messages. The **Controller Gateway** connects external commands to bot mailboxes (Stage 4).
 - **Explicit user decision: connection loss is infrastructure, not bot behavior.** `ServerDisconnected` was removed from `InterruptReason`. Gateway detects loss; supervisor invalidates the session and sends generic lifecycle commands. Reconnect/resync before new work. Verify server-side sticky-input cleanup separately: a disconnected engine cannot deliver a stop. Don't add network failure logic to reflexes.
 - The Java `SessionManager.onServerTickEnd` currently sends bot events, block deltas, section data, bot states, then entity snapshots. Tick state may be coalesced under backpressure. Drive execution by server ticks, use latest available timestamped entity data, and preserve event/world ordering. A world mirror is shared backing data for perception, **not shared bot knowledge**. Test blocked I/O, skipped ticks, stale mappings, reconnects, worker isolation and shutdown.
