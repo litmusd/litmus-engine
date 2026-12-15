@@ -1,10 +1,14 @@
 use super::clock::{Advancement, BotClock};
-use crate::action::TickContext;
+use super::execution::{
+    CancelError, ControlEpoch, Execution, ExecutionId, OperationRequest, RuntimeOutput, StartError,
+    StopError,
+};
+use crate::action::{TickContext, emit_clean_stop};
 use crate::control::BotActionBuilder;
-use crate::ipc::proto::v1::{BotActionFrame, BotTickState};
+use crate::ipc::proto::v1::BotTickState;
 use crate::nav::BlockPos;
 use crate::operation::{
-    MoveTo, MoveToRequest, OperationContext, OperationRejection, OperationStatus,
+    InterruptReason, Operation, OperationContext, OperationRejection, OperationStatus,
 };
 use crate::vision::{FogOfWar, HitGrid, NavCell, VisibilityFrame};
 
@@ -20,35 +24,15 @@ pub struct Observation<'a> {
     pub advancement: Advancement,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum OperationRequest {
-    MoveTo(MoveToRequest),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StartError {
-    Busy,
-    Rejected(OperationRejection),
-}
-
-#[derive(Default, Debug, PartialEq)]
-pub struct TickOutput {
-    pub control: Option<BotActionFrame>,
-    /// Only terminal statuses are emitted, once per accepted operation.
-    pub result: Option<OperationStatus>,
-}
-
-enum ActiveOperation {
-    MoveTo(Box<MoveTo>),
-}
-
 pub struct BotActor {
     id: BotId,
     clock: BotClock,
     state: Option<Box<BotTickState>>,
     fog: FogOfWar,
     visibility: VisibilityFrame,
-    active: Option<ActiveOperation>,
+    active: Option<Execution>,
+    last_execution: u64,
+    generation: u64,
 }
 
 impl BotActor {
@@ -60,7 +44,21 @@ impl BotActor {
             fog: FogOfWar::new(),
             visibility: VisibilityFrame::default(),
             active: None,
+            last_execution: 0,
+            generation: 0,
         }
+    }
+
+    pub fn id(&self) -> BotId {
+        self.id
+    }
+
+    pub fn control_epoch(&self) -> ControlEpoch {
+        ControlEpoch(self.id, self.generation)
+    }
+
+    pub fn active_execution(&self) -> Option<ExecutionId> {
+        self.active.as_ref().map(|execution| execution.id)
     }
 
     pub fn is_idle(&self) -> bool {
@@ -68,7 +66,14 @@ impl BotActor {
     }
 
     /// Admit against the latest observation. Controls begin on the next advancing tick.
-    pub fn start_operation(&mut self, request: OperationRequest) -> Result<(), StartError> {
+    pub fn start_operation(
+        &mut self,
+        epoch: ControlEpoch,
+        request: OperationRequest,
+    ) -> Result<ExecutionId, StartError> {
+        if epoch != self.control_epoch() {
+            return Err(StartError::StaleEpoch);
+        }
         if self.active.is_some() {
             return Err(StartError::Busy);
         }
@@ -80,24 +85,84 @@ impl BotActor {
             tick: TickContext::new(state, &self.fog),
             visibility: &self.visibility,
         };
-        let operation = match request {
-            OperationRequest::MoveTo(req) => ActiveOperation::MoveTo(Box::new(
-                MoveTo::start(req, &ctx).map_err(StartError::Rejected)?,
-            )),
-        };
+        let next = self
+            .last_execution
+            .checked_add(1)
+            .expect("execution IDs exhausted");
+        let id = ExecutionId(self.id, next);
+        self.active = Some(Execution::start(id, request, &ctx)?);
+        self.last_execution = next;
         self.clock.anchor(state.server_tick);
-        self.active = Some(operation);
-        Ok(())
+        Ok(id)
+    }
+
+    /// Stop only the named execution, even when the simulation is frozen.
+    pub fn cancel_operation(
+        &mut self,
+        epoch: ControlEpoch,
+        id: ExecutionId,
+    ) -> Result<RuntimeOutput, CancelError> {
+        if epoch != self.control_epoch() {
+            return Err(CancelError::StaleEpoch);
+        }
+        if self.active_execution() != Some(id) {
+            return Err(CancelError::ExecutionMismatch);
+        }
+        Ok(self.stop(None))
+    }
+
+    /// Release ordinary controls and invalidate outstanding decisions, even when idle.
+    pub fn stop_all(&mut self, epoch: ControlEpoch) -> Result<RuntimeOutput, StopError> {
+        if epoch != self.control_epoch() {
+            return Err(StopError::StaleEpoch);
+        }
+        Ok(self.stop(None))
+    }
+
+    /// Privileged lifecycle transition. The next observation establishes a new clock baseline.
+    pub fn reset(&mut self) -> RuntimeOutput {
+        let output = self.stop(Some(InterruptReason::ControllerStop));
+        self.state = None;
+        self.fog.clear();
+        self.visibility = VisibilityFrame::default();
+        self.clock = BotClock::default();
+        output
+    }
+
+    fn stop(&mut self, interrupt: Option<InterruptReason>) -> RuntimeOutput {
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .expect("control epochs exhausted");
+        let mut out = BotActionBuilder::new(self.id.0);
+        let result = if let Some(mut active) = self.active.take() {
+            let status = match interrupt {
+                Some(reason) => active.operation.interrupt(reason, &mut out),
+                None => active.operation.cancel(&mut out),
+            };
+            let state = self
+                .state
+                .as_ref()
+                .expect("active execution requires observation");
+            Some(active.finish(status, state.server_tick))
+        } else {
+            emit_clean_stop(&mut out);
+            None
+        };
+        RuntimeOutput {
+            control: Some(out.build()),
+            result,
+        }
     }
 
     /// Apply one observation. Never replay missed controls or mutate knowledge on stale input.
-    pub fn tick(&mut self, input: Observation<'_>) -> TickOutput {
+    pub fn tick(&mut self, input: Observation<'_>) -> RuntimeOutput {
         let state = input.state;
         if state.bot_id != self.id.0 {
-            return TickOutput::default();
+            return RuntimeOutput::default();
         }
         let Some(now) = self.clock.observe(state.server_tick, input.advancement) else {
-            return TickOutput::default();
+            return RuntimeOutput::default();
         };
         for &(pos, cell) in input.cells {
             self.fog.set(pos.x, pos.y, pos.z, cell);
@@ -114,26 +179,24 @@ impl BotActor {
         self.visibility.update(&state, input.hits);
         let state = self.state.insert(state);
         if matches!(input.advancement, Advancement::Frozen) {
-            return TickOutput::default();
+            return RuntimeOutput::default();
         }
-        let Some(active) = &mut self.active else {
-            return TickOutput::default();
+        let Some(mut active) = self.active.take() else {
+            return RuntimeOutput::default();
         };
         let ctx = OperationContext {
             tick: TickContext::new(state, &self.fog),
             visibility: &self.visibility,
         };
         let mut out = BotActionBuilder::new(self.id.0);
-        let status = match active {
-            ActiveOperation::MoveTo(op) => op.tick_at(now, &ctx, &mut out),
-        };
+        let status = active.operation.tick_at(now, &ctx, &mut out);
         let result = if status == OperationStatus::Running {
+            self.active = Some(active);
             None
         } else {
-            self.active = None;
-            Some(status)
+            Some(active.finish(status, state.server_tick))
         };
-        TickOutput {
+        RuntimeOutput {
             control: (!out.is_empty()).then(|| out.build()),
             result,
         }

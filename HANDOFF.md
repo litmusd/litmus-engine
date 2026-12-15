@@ -1,12 +1,13 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume at Stage 2.2: operation lifecycle.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 adds the synchronous `BotActor` in `src/runtime/`. The runnable integration is still `vision_preview`, not the engine binary. No Go backend exists yet.
+**Resume at Stage 2.3: reflex integration.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control. The runnable integration is still `vision_preview`, not the engine binary. No Go backend exists yet.
 
 ### Runtime execution note
 
 - `start_operation` admits `MoveTo` against the latest observation. `tick` takes synthetic observations of one living bot in one dimension, updates private fog and current hits, and returns at most one frame and one terminal result. Realtime gaps count as elapsed time; frozen observations cost nothing; a step costs one tick.
-- Six actor tests cover replay, admission, failure, isolation, stale inputs and timing. All 81 pre-existing tests passed before the runtime addition. Live Minecraft movement, water physics and recovery timing remain unverified here.
-- Next: propose 2.2 (execution IDs, control epochs, cancellation and reset) before coding. Reflex integration, camera scanning and preview migration follow separately. Do not drive the synthetic actor with live lifecycle changes yet.
+- Capture `control_epoch()` when requesting a decision. `start_operation(epoch, request)` returns a bot-scoped execution ID. Normal ticks, completion and failure preserve the epoch. Successful `cancel_operation(epoch, id)`, `stop_all(epoch)` and privileged `reset()` invalidate outstanding decisions and immediately return a stop via `RuntimeOutput`, without ticking. Reset also clears perception and clock, not the execution counter. Tokens are scoped to the actor lifetime; session replacement is a Stage 3 concern.
+- 2.2 verification: 93 tests passed including 12 actor tests; doc tests, Clippy, release preview build and offline ASCII smoke passed. Live Minecraft movement, water physics and recovery timing remain unverified here.
+- Next: propose 2.3 (reflex integration) before coding. Keep recovery reports distinct from terminal operation results. Camera scanning and preview migration follow separately. Do not drive the synthetic actor with live lifecycle changes yet.
 
 ## Start here in a new harness
 
@@ -17,7 +18,7 @@
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.2 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
+> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.3 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
 
 ## What we're building and why
 
