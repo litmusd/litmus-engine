@@ -255,6 +255,38 @@ fn does_not_advance_while_airborne_or_on_the_wrong_floor() {
 }
 
 #[test]
+fn shallow_contact_does_not_mask_blocked_swims_or_unexpected_depth() {
+    let mut profile = walking();
+    profile.allow_water = true;
+    let step = PathStep::SwimTo { target: NEXT };
+    for (y, reason) in [
+        (63, InvalidReason::SwimBlocked),
+        (62, InvalidReason::OffRoute),
+    ] {
+        let mut fog = terrain(WALK);
+        fog.set(0, 63, 0, NavCell::Water);
+        fog.set(0, y, 0, NavCell::Water);
+        fog.set(0, 63, 1, NavCell::Water);
+        if y == 63 {
+            fog.set(0, 65, 1, NavCell::Solid);
+        }
+        let mut bot = state(BlockPos::new(0, y, 0));
+        bot.in_water = true;
+        let mut follower = PathFollower::new(START, vec![step], &profile).unwrap();
+        let (status, frame) = tick(&mut follower, &bot, &fog);
+        assert_stopped(frame);
+        assert_eq!(
+            status,
+            SkillStatus::Failed(SkillFailure::PathInvalidated {
+                index: 0,
+                step,
+                reason,
+            })
+        );
+    }
+}
+
+#[test]
 fn losing_a_ladder_or_water_stops_the_active_maneuver() {
     let mut profile = walking();
     profile.allow_water = true;

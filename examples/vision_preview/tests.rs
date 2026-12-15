@@ -319,6 +319,86 @@ fn death_disarms_pending_request_and_clears_target() {
 }
 
 #[test]
+fn diagonal_surface_route_does_not_replan_on_every_riverbed_tick() {
+    let mut nav = Navigation::default();
+    let mut grid = floor();
+    let goal = 6;
+    grid.as_mut_slice()[10].block_x = goal;
+    grid.as_mut_slice()[10].block_z = goal;
+    for x in 0..=goal {
+        for z in 0..=goal {
+            nav.fog.record_bot_contact(x, 64, z, true, false, false);
+            if (x, z) != (0, 0) && (x, z) != (goal, goal) {
+                nav.fog.set(x, 63, z, NavCell::Water);
+                nav.fog.set(x, 62, z, NavCell::Solid);
+            }
+        }
+    }
+    nav.observe(bot(1, 0), &grid, true);
+    nav.input(
+        false,
+        [Command::Select, Command::Dynamic].into_iter(),
+        &grid,
+    );
+    let mut p = 0.5;
+    for tick in 2..90 {
+        let mut state = bot(tick, 0);
+        state.x = p;
+        state.z = p;
+        if (1.0..6.0).contains(&p) {
+            state.y = 63.0;
+            state.in_water = true;
+        }
+        let frame = nav.observe(state, &grid, true).unwrap();
+        if !nav.active() {
+            break;
+        }
+        if frame.forward > 0.0 {
+            p += 0.15;
+        }
+    }
+    assert!(nav.message.contains("Arrived"), "p={p} {}", nav.message);
+    assert!(nav.message.contains("replans=0"), "{}", nav.message);
+}
+
+#[test]
+fn shallow_water_entry_does_not_exhaust_replans() {
+    let (mut nav, mut grid) = preview();
+    for z in 1..=5 {
+        nav.fog.record_bot_contact(0, 64, z, true, false, false);
+        nav.fog.set(0, 63, z, NavCell::Water);
+        nav.fog.set(0, 62, z, NavCell::Solid);
+    }
+    nav.fog.record_bot_contact(0, 64, 6, true, false, false);
+    grid.as_mut_slice()[10].block_z = 6;
+    nav.observe(bot(2, 0), &grid, true);
+    nav.input(
+        false,
+        [Command::Select, Command::Dynamic].into_iter(),
+        &grid,
+    );
+    let mut z = 0.5;
+    for tick in 3..80 {
+        let mut state = bot(tick, 0);
+        state.z = z;
+        if (1.0..6.0).contains(&z) {
+            // Server reports both flags while walking along a shallow riverbed.
+            state.y = 63.0;
+            state.in_water = true;
+        }
+        let frame = nav.observe(state, &grid, true).unwrap();
+        if !nav.active() {
+            break;
+        }
+        if frame.forward > 0.0 {
+            z += 0.2;
+        }
+    }
+    assert!(nav.message.contains("Arrived"), "z={z} {}", nav.message);
+    assert!(nav.message.contains("replans=0"), "{}", nav.message);
+}
+
+#[test]
 fn water_toggle_controls_preview_and_both_runs_cross_to_dry_ground() {
     for mode in [Command::Execute, Command::Dynamic] {
         let (mut nav, grid) = preview();

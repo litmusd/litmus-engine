@@ -99,9 +99,21 @@ impl PathFollower {
             // During a diagonal maneuver either side cell can briefly contain the feet.
             let on_segment = (from.x.min(to.x)..=from.x.max(to.x)).contains(&actual.x)
                 && (from.z.min(to.z)..=from.z.max(to.z)).contains(&actual.z);
-            // Ground contact between the departure and landing heights is an
-            // unexpected ledge. Do not steer horizontally on the wrong floor.
-            let wrong_floor = ctx.tick.state.on_ground && actual.y != from.y && actual.y != to.y;
+            // A* can route along the air cells above water. In a shallow crossing
+            // both in_water and on_ground are true one block below that route,
+            // including the start of the walk onto the far bank.
+            let shallow_contact = self.profile.allow_water
+                && ctx.tick.state.in_water
+                && from.y == to.y
+                && actual.y.checked_add(1) == Some(to.y)
+                && ctx.tick.fog.get(actual.x, actual.y, actual.z).is_water()
+                && (matches!(step, PathStep::SwimTo { .. })
+                    || (matches!(step, PathStep::MoveTo { .. })
+                        && ctx.tick.fog.get(from.x, actual.y, from.z).is_water()));
+            let wrong_floor = ctx.tick.state.on_ground
+                && actual.y != from.y
+                && actual.y != to.y
+                && !shallow_contact;
             let result = if offset == 0 && (!on_segment || wrong_floor) {
                 Err(InvalidReason::OffRoute)
             } else {
