@@ -1117,7 +1117,10 @@ fn live_loop(
             if let Some(stop) = nav.input(manual, input.nav_commands.drain(..), &hit_grid) {
                 client.send_action(stop)?;
             }
-            if !builder.is_empty() {
+            if !builder.is_empty()
+                && nav.reflex.active().is_none()
+                && (respawn || nav.state.as_ref().is_some_and(|s| s.is_alive))
+            {
                 client.send_action(builder)?;
                 last_sent_axes = axes;
                 last_action_send = Instant::now();
@@ -1156,10 +1159,11 @@ fn live_loop(
                 entity_mirror.ingest_batch(&batch);
             }
             ServerPush::BotEventBatch(batch) => {
-                if batch.bot_id == target.bot_id
-                    && let Some(ev) = batch.events.last()
-                {
-                    last_event_note = format_bot_event(ev);
+                if batch.bot_id == target.bot_id && interactive {
+                    nav.reflex.events(&batch);
+                    if let Some(ev) = batch.events.last() {
+                        last_event_note = format_bot_event(ev);
+                    }
                 }
             }
             ServerPush::BotTickState(state) => {
@@ -1236,6 +1240,10 @@ fn live_loop(
                     );
                     let advance = gate.advance(state.server_tick);
                     if let Some(frame) = nav.observe(state, &hit_grid, advance) {
+                        // Skill/reflex frames supersede the manual input cache.
+                        last_sent_axes = (0.0, 0.0, false, false, false);
+                        input.continuous_attack = false;
+                        input.continuous_use = false;
                         client.send_action(frame)?;
                     }
                     if !cfg.ascii {

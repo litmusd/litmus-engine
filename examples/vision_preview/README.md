@@ -2,7 +2,7 @@
 
 This live debug mode compares fixed-path validation (1.4) with dynamic `MoveTo` (1.5). Both use only personal fog. No LLM is required. The offline `--demo` remains a free camera.
 
-From `litmus-engine`, set `LITMUS_AUTH_TOKEN` in the environment and use a running SHM-enabled server. Replace the socket path and bot name. Use an interactive terminal (120 columns × 35 rows for the full view).
+From `litmus-engine`, set `LITMUS_AUTH_TOKEN` in the environment and use a running SHM-enabled server. Replace the socket path and bot name. Use an interactive terminal (120 columns × 36 rows for the full view).
 
 ```sh
 cargo run --release --example vision_preview -- --socket /path/to/litmus.sock --bot Steve
@@ -19,8 +19,14 @@ cargo run --release --example vision_preview -- --socket /path/to/litmus.sock --
 
 ## Execution notes (1.4–1.5)
 
-Fixed and dynamic runs check the current step and two upcoming steps, deferring later checks during a committed jump/drop. Dynamic defaults: 4,000 A* expansions per search, three recovery replans, 100 ticks without completing a step and 600 ticks overall. Productive partial segments continue separately. The HUD reports recovery count, remaining ticks, continuation count and the last failure. Frozen observations do not advance the clock. External emergency handling is outside these stages.
+Fixed and dynamic runs check the current step and two upcoming steps, deferring later checks during a committed jump/drop. Dynamic defaults: 4,000 A* expansions per search, three recovery replans, 100 ticks without completing a step and 600 ticks overall. Productive partial segments continue separately. The HUD reports recovery count, remaining ticks, continuation count and the last failure. Frozen observations do not advance the clock.
+
+## In-game interruptions (1.6)
+
+The controller checks the entire event batch and tick state before navigation. Death, dimension changes and respawn reset the route; lava takes priority over low air, then damage. Damage stops movement, including during a replan. Movement does not resume automatically. The HUD shows health, air, active reflex and recent outcomes. The preview retains eight reports.
+
+Low air (≤80 in water) makes the bot rise until it leaves water or reaches 120 air. Lava escape steers toward a known adjacent dry bank or rises in place. These attempts own movement for up to 60 simulated ticks. If one times out, manual control is available but navigation remains blocked until the hazard clears. A successful lava exit means the bot left lava, not that fire damage has stopped. Transport and reconnect handling are not bot behavior.
 
 ## Verification
 
-`cargo test --locked --example vision_preview` covers selection, real demo raycasting through fog and A*, stale previews, partial completion, manual takeover, frozen ticks, projection and the map. Live Carpet movement and timing still require the manual check above.
+`cargo test --locked --example vision_preview` covers selection, real demo raycasting through fog and A*, stale previews, partial completion, manual takeover, frozen ticks, projection and the map. `cargo test --locked --test reflex` covers priority, deduplication, surfacing, lava escape and timeout. To check the live integration, compare dry and wet routes, then observe an in-game interruption during a run: the HUD should show a single outcome and no route should resume. Live Carpet movement and timing still require manual verification.

@@ -4,8 +4,10 @@ use litmus_engine::action::TickContext;
 use litmus_engine::control::BotActionBuilder;
 use litmus_engine::ipc::proto::v1::{BotActionFrame, BotTickState, PaletteSync};
 use litmus_engine::nav::{BlockPos, GaitPolicy, MoveProfile, NavPlanner, PathStep, PlanResult};
+use litmus_engine::reflex::{InterruptionReport, ReflexController, SkillKind};
 use litmus_engine::skill::{
-    MoveTo, MoveToRequest, PathFollower, Skill, SkillContext, SkillFailure, SkillStatus,
+    InterruptReason, MoveTo, MoveToRequest, PathFollower, Skill, SkillContext, SkillFailure,
+    SkillStatus,
 };
 use litmus_engine::vision::{FogOfWar, FogRayVisitor, HitGrid, NavPalette, VisibilityFrame};
 
@@ -58,6 +60,15 @@ enum Run {
     Dynamic(Box<MoveTo>),
 }
 
+impl Run {
+    fn skill(&mut self) -> (SkillKind, &mut dyn Skill) {
+        match self {
+            Self::Fixed(f) => (SkillKind::FixedPath, f.as_mut()),
+            Self::Dynamic(m) => (SkillKind::MoveTo, m.as_mut()),
+        }
+    }
+}
+
 fn failure_label(reason: SkillFailure) -> String {
     match reason {
         SkillFailure::PathInvalidated { index, reason, .. } => {
@@ -80,6 +91,8 @@ pub struct Navigation {
     armed: Option<Command>,
     run: Option<Run>,
     paused_ticks: u64,
+    pub reflex: ReflexController,
+    pub history: std::collections::VecDeque<InterruptionReport>,
     pub message: String,
     pub show_map: bool,
     land_only: bool,
@@ -185,6 +198,9 @@ impl Navigation {
     fn command(&mut self, cmd: Command, grid: &HitGrid) -> Option<BotActionFrame> {
         match cmd {
             Command::ToggleMap => self.show_map = !self.show_map,
+            _ if self.reflex.blocks_navigation() => {
+                self.message = "Navigation suspended until the hazard clears".into();
+            }
             Command::Cancel => return self.cancel("Cancelled"),
             _ if self.active() => self.message = "Busy: Backspace to cancel first".into(),
             Command::ToggleWater => {
@@ -258,10 +274,7 @@ impl Navigation {
         self.message = reason.into();
         let stop = self.run.take().map(|mut run| {
             let mut out = BotActionBuilder::new(self.state.as_ref().unwrap().bot_id);
-            match &mut run {
-                Run::Fixed(f) => f.cancel(&mut out),
-                Run::Dynamic(m) => m.cancel(&mut out),
-            };
+            run.skill().1.cancel(&mut out);
             out.build()
         });
         self.output.clone_from(&stop);
@@ -293,9 +306,51 @@ impl Navigation {
             self.paused_ticks += state.server_tick.saturating_sub(old.server_tick);
         }
         self.state = Some(state);
-        if reset {
-            self.target = None;
-            return self.cancel("Death, respawn or dimension change: cleared selection");
+        let state = self.state.as_ref().unwrap();
+        let tick = TickContext::new(state, &self.fog);
+        let now = state.server_tick - self.paused_ticks;
+        if let Some(response) = self
+            .reflex
+            .tick(&tick, now, self.run.as_mut().map(Run::skill))
+        {
+            // Never let the old follower or an armed preview take control after recovery.
+            self.armed = None;
+            self.run = None;
+            self.preview = None;
+            if reset
+                || matches!(
+                    response.interrupt,
+                    Some(
+                        InterruptReason::Death
+                            | InterruptReason::Respawned
+                            | InterruptReason::DimensionChanged
+                    )
+                )
+            {
+                self.target = None;
+            }
+            if let Some(reason) = response.interrupt {
+                self.message = format!("Interrupted: {reason:?}");
+            }
+            if let Some(report) = response.report {
+                self.message = format!(
+                    "{:?}: {:?} at ({},{},{})",
+                    report.reason,
+                    report.outcome,
+                    report.position.x,
+                    report.position.y,
+                    report.position.z
+                );
+                if self.history.len() == 8 {
+                    self.history.pop_front();
+                }
+                self.history.push_back(report);
+            }
+            self.output = Some(response.controls.clone());
+            return Some(response.controls);
+        }
+        if !state.is_alive || self.reflex.blocks_navigation() {
+            return None;
         }
         if self.run.is_none() && self.preview.as_ref().is_some_and(|p| p.start != pos) {
             return self.cancel("Start changed: press Y to plan again");
@@ -303,9 +358,8 @@ impl Navigation {
         if !advance {
             return None;
         }
-        let state = self.state.as_ref().unwrap();
         let ctx = SkillContext {
-            tick: TickContext::new(state, &self.fog),
+            tick,
             visibility: &self.visibility,
         };
         if let Some(mode) = self.armed.take() {

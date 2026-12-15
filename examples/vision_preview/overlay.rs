@@ -203,12 +203,32 @@ impl Display {
             }
         }
         line(4, &control)?;
+        let reflex = match nav.reflex.active() {
+            Some(reason) => format!("{reason:?}"),
+            None if nav.reflex.blocks_navigation() => "Timed out: manual control".into(),
+            None => "Idle".into(),
+        };
+        let mut safety = format!(
+            "HP {:.1}/{:.1} | Air {} | Reflex: {reflex}",
+            state.health, state.max_health, state.air
+        );
+        for report in nav.history.iter().rev().take(2) {
+            let skill = report
+                .skill
+                .map_or_else(|| "idle".into(), |k| format!("{k:?}"));
+            safety += &format!(
+                " | #{} {skill} {:?}: {:?}",
+                report.started_tick, report.reason, report.outcome
+            );
+        }
+        line(5, &safety)?;
+        const HEADER_ROWS: u16 = 6;
         let cols = grid.width().min(w as usize);
-        let rows = (grid.height() / 2).min(h.saturating_sub(5) as usize);
+        let rows = (grid.height() / 2).min(h.saturating_sub(HEADER_ROWS) as usize);
         let left = grid.width() / 2 - cols / 2;
         let top = grid.height() / 4 - rows / 2;
         for j in 0..rows {
-            queue!(out, MoveTo(0, j as u16 + 5))?;
+            queue!(out, MoveTo(0, j as u16 + HEADER_ROWS))?;
             let y = (top + j) * 2;
             for x in left..left + cols {
                 if ascii {
@@ -230,7 +250,10 @@ impl Display {
         let eye = TickContext::new(state, &nav.fog).eye_pos();
         let mut mark = |(x, y): (usize, usize), glyph, color: u8| -> io::Result<()> {
             if (left..left + cols).contains(&x) && (top..top + rows).contains(&y) {
-                queue!(out, MoveTo((x - left) as u16, (y - top) as u16 + 5))?;
+                queue!(
+                    out,
+                    MoveTo((x - left) as u16, (y - top) as u16 + HEADER_ROWS)
+                )?;
                 if ascii {
                     write!(out, "{glyph}")?;
                 } else {
@@ -253,7 +276,7 @@ impl Display {
         mark((grid.width() / 2, grid.height() / 4), '+', 15)?;
         if nav.show_map && cols >= 38 {
             for (i, text) in map(nav, feet(state)).iter().take(rows).enumerate() {
-                queue!(out, MoveTo((cols - 18) as u16, i as u16 + 5))?;
+                queue!(out, MoveTo((cols - 18) as u16, i as u16 + HEADER_ROWS))?;
                 write!(out, "|{text}")?;
             }
         }

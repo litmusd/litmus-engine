@@ -238,6 +238,87 @@ fn dynamic_does_not_require_preview_or_spend_paused_ticks() {
 }
 
 #[test]
+fn damage_anywhere_in_batch_interrupts_even_during_replanning() {
+    use litmus_engine::reflex::SkillKind;
+    use litmus_engine::skill::InterruptReason;
+    for (mode, kind) in [
+        (Command::Execute, SkillKind::FixedPath),
+        (Command::Dynamic, SkillKind::MoveTo),
+    ] {
+        let (mut nav, grid) = preview();
+        nav.input(false, [mode].into_iter(), &grid);
+        nav.observe(bot(2, 0), &grid, true);
+        if matches!(mode, Command::Dynamic) {
+            nav.fog.set(0, 65, 1, NavCell::Solid);
+            nav.observe(bot(3, 0), &grid, true);
+            assert!(nav.message.contains("Replanning"));
+        }
+        let batch = v1::BotEventBatch {
+            bot_id: 7,
+            server_tick: 4,
+            events: vec![
+                v1::BotEvent {
+                    r#type: v1::BotEventType::BotEventDamageTaken as i32,
+                    ..Default::default()
+                },
+                v1::BotEvent {
+                    r#type: v1::BotEventType::BotEventChatReceived as i32,
+                    ..Default::default()
+                },
+            ],
+        };
+        nav.reflex.events(&batch);
+        let stop = nav.observe(bot(4, 0), &grid, true).unwrap();
+        assert!(stop.has_movement && stop.forward == 0.0 && !stop.jump);
+        assert_eq!(nav.history[0].reason, InterruptReason::DamageTaken);
+        assert_eq!(nav.history[0].skill, Some(kind));
+        assert!(!nav.active() && nav.route().is_empty());
+        nav.reflex.events(&batch);
+        assert!(nav.observe(bot(5, 0), &grid, true).is_none());
+        assert_eq!(nav.history.len(), 1);
+    }
+}
+
+#[test]
+fn surfacing_owns_controls_and_never_resumes_the_old_route() {
+    let (mut nav, grid) = preview();
+    nav.input(false, [Command::Dynamic].into_iter(), &grid);
+    nav.observe(bot(2, 0), &grid, true);
+    let mut wet = bot(3, 0);
+    wet.in_water = true;
+    wet.air = 20;
+    let frame = nav.observe(wet.clone(), &grid, true).unwrap();
+    assert!(frame.jump && frame.forward == 0.0);
+    assert!(!nav.active() && nav.reflex.blocks_navigation());
+    nav.input(false, [Command::Dynamic].into_iter(), &grid);
+    assert!(!nav.active());
+    wet.server_tick = 400;
+    nav.observe(wet, &grid, false);
+    assert!(nav.history.is_empty());
+    let stop = nav.observe(bot(401, 0), &grid, true).unwrap();
+    assert!(!stop.jump && stop.forward == 0.0);
+    assert_eq!(nav.history.len(), 1);
+    assert_eq!(
+        nav.history[0].outcome,
+        litmus_engine::reflex::RecoveryOutcome::Recovered
+    );
+    assert!(nav.observe(bot(402, 0), &grid, true).is_none());
+}
+
+#[test]
+fn death_disarms_pending_request_and_clears_target() {
+    let (mut nav, grid) = preview();
+    nav.input(false, [Command::Dynamic].into_iter(), &grid);
+    let mut dead = bot(2, 0);
+    dead.is_alive = false;
+    let frame = nav.observe(dead, &grid, true).unwrap();
+    assert!(!frame.jump && frame.forward == 0.0);
+    assert!(!nav.active() && nav.target.is_none());
+    assert!(nav.observe(bot(3, 0), &grid, true).is_some());
+    assert!(nav.observe(bot(4, 0), &grid, true).is_none());
+}
+
+#[test]
 fn water_toggle_controls_preview_and_both_runs_cross_to_dry_ground() {
     for mode in [Command::Execute, Command::Dynamic] {
         let (mut nav, grid) = preview();
