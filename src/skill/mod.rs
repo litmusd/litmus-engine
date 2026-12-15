@@ -73,7 +73,7 @@ pub enum InterruptReason {
     Death,
     DimensionChanged,
     ControllerStop,
-    ServerDisconnected,
+    Respawned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
