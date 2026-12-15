@@ -213,11 +213,11 @@ impl Display {
             state.health, state.max_health, state.air
         );
         for report in nav.history.iter().rev().take(2) {
-            let skill = report
-                .skill
+            let operation = report
+                .operation
                 .map_or_else(|| "idle".into(), |k| format!("{k:?}"));
             safety += &format!(
-                " | #{} {skill} {:?}: {:?}",
+                " | #{} {operation} {:?}: {:?}",
                 report.started_tick, report.reason, report.outcome
             );
         }

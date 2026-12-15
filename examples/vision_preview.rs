@@ -1240,7 +1240,7 @@ fn live_loop(
                     );
                     let advance = gate.advance(state.server_tick);
                     if let Some(frame) = nav.observe(state, &hit_grid, advance) {
-                        // Skill/reflex frames supersede the manual input cache.
+                        // Operation/reflex frames supersede the manual input cache.
                         last_sent_axes = (0.0, 0.0, false, false, false);
                         input.continuous_attack = false;
                         input.continuous_use = false;

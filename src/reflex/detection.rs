@@ -2,7 +2,7 @@
 use std::collections::VecDeque;
 
 use crate::ipc::proto::v1::{BotEventBatch, BotEventType, BotTickState};
-use crate::skill::InterruptReason;
+use crate::operation::InterruptReason;
 
 #[derive(Default)]
 struct Signals {

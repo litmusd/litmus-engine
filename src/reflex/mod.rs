@@ -1,5 +1,5 @@
 //! Per-bot emergency arbitration. Call before ordinary execution; a returned frame
-//! exclusively owns this tick. An interrupted skill is terminal, never suspended.
+//! exclusively owns this tick. An interrupted operation is terminal, never suspended.
 mod detection;
 mod escape;
 
@@ -7,7 +7,7 @@ use crate::action::{TickContext, emit_clean_stop};
 use crate::control::BotActionBuilder;
 use crate::ipc::proto::v1::{BotActionFrame, BotEventBatch};
 use crate::nav::BlockPos;
-use crate::skill::{InterruptReason, Skill};
+use crate::operation::{InterruptReason, Operation};
 use detection::Detector;
 
 pub const LOW_AIR: i32 = 80;
@@ -15,7 +15,7 @@ const AIR_RECOVERED: i32 = 120;
 pub const RECOVERY_TICKS: u64 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SkillKind {
+pub enum OperationKind {
     FixedPath,
     MoveTo,
 }
@@ -35,13 +35,13 @@ pub struct InterruptionReport {
     pub finished_tick: u64,
     pub position: BlockPos,
     pub reason: InterruptReason,
-    pub skill: Option<SkillKind>,
+    pub operation: Option<OperationKind>,
     pub outcome: RecoveryOutcome,
 }
 
 pub struct ReflexFrame {
     pub controls: BotActionFrame,
-    /// Set only on the tick that interrupts the skill or disarms a pending command.
+    /// Set only on the tick that interrupts the operation or disarms a pending command.
     pub interrupt: Option<InterruptReason>,
     /// Emitted once at the end of an incident, never once per recovery tick.
     pub report: Option<InterruptionReport>,
@@ -49,7 +49,7 @@ pub struct ReflexFrame {
 
 struct Incident {
     reason: InterruptReason,
-    skill: Option<SkillKind>,
+    operation: Option<OperationKind>,
     started_tick: u64,
     started_at: u64,
     position: BlockPos,
@@ -83,7 +83,7 @@ impl ReflexController {
         &mut self,
         ctx: &TickContext<'_>,
         now: u64,
-        skill: Option<(SkillKind, &mut dyn Skill)>,
+        operation: Option<(OperationKind, &mut dyn Operation)>,
     ) -> Option<ReflexFrame> {
         use InterruptReason::*;
         let s = ctx.state;
@@ -108,14 +108,14 @@ impl ReflexController {
         let mut interrupt = None;
         if self.incident.is_none() {
             let reason = detected?;
-            let kind = skill.map(|(kind, skill)| {
-                skill.interrupt(reason, &mut out);
+            let kind = operation.map(|(kind, operation)| {
+                operation.interrupt(reason, &mut out);
                 kind
             });
             interrupt = Some(reason);
             self.incident = Some(Incident {
                 reason,
-                skill: kind,
+                operation: kind,
                 started_tick: s.server_tick,
                 started_at: now,
                 position: ctx.feet_block(),
@@ -144,19 +144,19 @@ impl ReflexController {
             finished_tick: s.server_tick,
             position: incident.position,
             reason,
-            skill: incident.skill,
+            operation: incident.operation,
             outcome,
         });
         if report.is_some() {
             self.incident = None;
-            // Escalate immediately without interrupting the old skill twice.
+            // Escalate immediately without interrupting the old operation twice.
             if !reset
                 && let Some(next @ (LowAir | InLava)) = detected
                 && next != reason
             {
                 self.incident = Some(Incident {
                     reason: next,
-                    skill: None,
+                    operation: None,
                     started_tick: s.server_tick,
                     started_at: now,
                     position: ctx.feet_block(),

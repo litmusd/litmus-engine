@@ -239,11 +239,11 @@ fn dynamic_does_not_require_preview_or_spend_paused_ticks() {
 
 #[test]
 fn damage_anywhere_in_batch_interrupts_even_during_replanning() {
-    use litmus_engine::reflex::SkillKind;
-    use litmus_engine::skill::InterruptReason;
+    use litmus_engine::operation::InterruptReason;
+    use litmus_engine::reflex::OperationKind;
     for (mode, kind) in [
-        (Command::Execute, SkillKind::FixedPath),
-        (Command::Dynamic, SkillKind::MoveTo),
+        (Command::Execute, OperationKind::FixedPath),
+        (Command::Dynamic, OperationKind::MoveTo),
     ] {
         let (mut nav, grid) = preview();
         nav.input(false, [mode].into_iter(), &grid);
@@ -271,7 +271,7 @@ fn damage_anywhere_in_batch_interrupts_even_during_replanning() {
         let stop = nav.observe(bot(4, 0), &grid, true).unwrap();
         assert!(stop.has_movement && stop.forward == 0.0 && !stop.jump);
         assert_eq!(nav.history[0].reason, InterruptReason::DamageTaken);
-        assert_eq!(nav.history[0].skill, Some(kind));
+        assert_eq!(nav.history[0].operation, Some(kind));
         assert!(!nav.active() && nav.route().is_empty());
         nav.reflex.events(&batch);
         assert!(nav.observe(bot(5, 0), &grid, true).is_none());

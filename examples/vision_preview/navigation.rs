@@ -4,11 +4,11 @@ use litmus_engine::action::TickContext;
 use litmus_engine::control::BotActionBuilder;
 use litmus_engine::ipc::proto::v1::{BotActionFrame, BotTickState, PaletteSync};
 use litmus_engine::nav::{BlockPos, GaitPolicy, MoveProfile, NavPlanner, PathStep, PlanResult};
-use litmus_engine::reflex::{InterruptionReport, ReflexController, SkillKind};
-use litmus_engine::skill::{
-    InterruptReason, MoveTo, MoveToRequest, PathFollower, Skill, SkillContext, SkillFailure,
-    SkillStatus,
+use litmus_engine::operation::{
+    InterruptReason, MoveTo, MoveToRequest, Operation, OperationContext, OperationFailure,
+    OperationStatus, PathFollower,
 };
+use litmus_engine::reflex::{InterruptionReport, OperationKind, ReflexController};
 use litmus_engine::vision::{FogOfWar, FogRayVisitor, HitGrid, NavPalette, VisibilityFrame};
 
 #[derive(Clone, Copy, Debug)]
@@ -61,17 +61,17 @@ enum Run {
 }
 
 impl Run {
-    fn skill(&mut self) -> (SkillKind, &mut dyn Skill) {
+    fn operation(&mut self) -> (OperationKind, &mut dyn Operation) {
         match self {
-            Self::Fixed(f) => (SkillKind::FixedPath, f.as_mut()),
-            Self::Dynamic(m) => (SkillKind::MoveTo, m.as_mut()),
+            Self::Fixed(f) => (OperationKind::FixedPath, f.as_mut()),
+            Self::Dynamic(m) => (OperationKind::MoveTo, m.as_mut()),
         }
     }
 }
 
-fn failure_label(reason: SkillFailure) -> String {
+fn failure_label(reason: OperationFailure) -> String {
     match reason {
-        SkillFailure::PathInvalidated { index, reason, .. } => {
+        OperationFailure::PathInvalidated { index, reason, .. } => {
             format!("step {}: {reason:?}", index + 1)
         }
         other => format!("{other:?}"),
@@ -164,7 +164,7 @@ impl Navigation {
         if !state.is_alive {
             return Err("Bot is dead".into());
         }
-        SkillContext {
+        OperationContext {
             tick: TickContext::new(state, &self.fog),
             visibility: &self.visibility,
         }
@@ -274,7 +274,7 @@ impl Navigation {
         self.message = reason.into();
         let stop = self.run.take().map(|mut run| {
             let mut out = BotActionBuilder::new(self.state.as_ref().unwrap().bot_id);
-            run.skill().1.cancel(&mut out);
+            run.operation().1.cancel(&mut out);
             out.build()
         });
         self.output.clone_from(&stop);
@@ -311,7 +311,7 @@ impl Navigation {
         let now = state.server_tick - self.paused_ticks;
         if let Some(response) = self
             .reflex
-            .tick(&tick, now, self.run.as_mut().map(Run::skill))
+            .tick(&tick, now, self.run.as_mut().map(Run::operation))
         {
             // Never let the old follower or an armed preview take control after recovery.
             self.armed = None;
@@ -358,7 +358,7 @@ impl Navigation {
         if !advance {
             return None;
         }
-        let ctx = SkillContext {
+        let ctx = OperationContext {
             tick,
             visibility: &self.visibility,
         };
@@ -389,13 +389,13 @@ impl Navigation {
             Run::Fixed(f) => {
                 let status = f.tick(&ctx, &mut out);
                 self.message = match status {
-                    SkillStatus::Running => "Fixed".into(),
-                    SkillStatus::Completed if self.preview.as_ref().unwrap().partial => {
+                    OperationStatus::Running => "Fixed".into(),
+                    OperationStatus::Completed if self.preview.as_ref().unwrap().partial => {
                         "Partial path ended; goal not confirmed".into()
                     }
-                    SkillStatus::Completed if Some(pos) == self.target => "Arrived".into(),
-                    SkillStatus::Completed => "Path ended away from goal".into(),
-                    SkillStatus::Failed(reason) => {
+                    OperationStatus::Completed if Some(pos) == self.target => "Arrived".into(),
+                    OperationStatus::Completed => "Path ended away from goal".into(),
+                    OperationStatus::Failed(reason) => {
                         format!("Fixed stopped: {}", failure_label(reason))
                     }
                     other => format!("{other:?}"),
@@ -406,16 +406,16 @@ impl Navigation {
                 let status = m.tick_at(state.server_tick - self.paused_ticks, &ctx, &mut out);
                 let p = m.progress();
                 let label = match status {
-                    SkillStatus::Running => format!("{:?}", p.phase),
-                    SkillStatus::Completed => "Arrived".into(),
-                    SkillStatus::Failed(reason) => failure_label(reason),
+                    OperationStatus::Running => format!("{:?}", p.phase),
+                    OperationStatus::Completed => "Arrived".into(),
+                    OperationStatus::Failed(reason) => failure_label(reason),
                     other => format!("{other:?}"),
                 };
                 self.message = format!(
                     "Dynamic {label} | replans={} | {}t left | segments+{}",
                     p.replans, p.remaining_ticks, p.continuations
                 );
-                if p.partial && status == SkillStatus::Running {
+                if p.partial && status == OperationStatus::Running {
                     self.message.push_str(" PARTIAL");
                 }
                 if let Some(reason) = p.last_failure {
@@ -424,7 +424,7 @@ impl Navigation {
                 status
             }
         };
-        if status != SkillStatus::Running {
+        if status != OperationStatus::Running {
             self.run = None;
             self.preview = None;
         }

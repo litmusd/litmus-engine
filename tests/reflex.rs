@@ -4,10 +4,12 @@ use litmus_engine::ipc::proto::v1::{
     BotEvent, BotEventBatch, BotEventType, BotTickState, HeldActionMode,
 };
 use litmus_engine::nav::{BlockPos, GaitPolicy, PathStep};
-use litmus_engine::reflex::{
-    LOW_AIR, RECOVERY_TICKS, RecoveryOutcome, ReflexController, SkillKind,
+use litmus_engine::operation::{
+    InterruptReason, Operation, OperationContext, OperationStatus, PathFollower,
 };
-use litmus_engine::skill::{InterruptReason, PathFollower, Skill, SkillContext, SkillStatus};
+use litmus_engine::reflex::{
+    LOW_AIR, OperationKind, RECOVERY_TICKS, RecoveryOutcome, ReflexController,
+};
 use litmus_engine::vision::{FogOfWar, NavCell, VisibilityFrame};
 
 fn bot() -> BotTickState {
@@ -67,12 +69,12 @@ fn damage_batch_and_state_edges_interrupt_once_including_skipped_ticks() {
     .unwrap();
     let tick = TickContext::new(&s, &fog);
     let response = r
-        .tick(&tick, 3, Some((SkillKind::FixedPath, &mut follower)))
+        .tick(&tick, 3, Some((OperationKind::FixedPath, &mut follower)))
         .unwrap();
     let report = response.report.unwrap();
     assert_eq!(report.bot_id, 7);
     assert_eq!(report.position, start);
-    assert_eq!(report.skill, Some(SkillKind::FixedPath));
+    assert_eq!(report.operation, Some(OperationKind::FixedPath));
     assert_eq!(report.reason, InterruptReason::DamageTaken);
     assert_eq!(report.outcome, RecoveryOutcome::Stopped);
     assert!(response.controls.has_movement && !response.controls.jump);
@@ -83,13 +85,13 @@ fn damage_batch_and_state_edges_interrupt_once_including_skipped_ticks() {
     let mut out = BotActionBuilder::new(7);
     assert_eq!(
         follower.tick(
-            &SkillContext {
+            &OperationContext {
                 tick,
                 visibility: &VisibilityFrame::default()
             },
             &mut out
         ),
-        SkillStatus::Interrupted(InterruptReason::DamageTaken)
+        OperationStatus::Interrupted(InterruptReason::DamageTaken)
     );
     assert!(out.is_empty());
     r.events(&batch);
