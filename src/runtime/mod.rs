@@ -8,8 +8,8 @@ mod perception;
 pub use actor::{BotActor, BotId};
 pub use clock::Advancement;
 pub use execution::{
-    CancelError, ControlEpoch, ExecutionId, OperationRequest, OperationResult, RuntimeOutput,
-    StartError, StopError,
+    CancelError, ControlEpoch, ExecutionId, OperationRequest, OperationResult, PreviewError,
+    PreviewRun, RuntimeOutput, StartError, StopError,
 };
 pub use observation::{BotObservation, Observation, ObservedEntity, PerceptionDebug, WorldView};
 

@@ -68,6 +68,63 @@ fn ready() -> BotActor {
 }
 
 #[test]
+fn armed_preview_rechecks_fresh_hits_after_freeze_and_yields_to_reflexes() {
+    let mut actor = ready();
+    let run = || PreviewRun::Dynamic(MoveToRequest::walking(GOAL));
+    actor.arm_preview(actor.control_epoch(), run()).unwrap();
+    actor.tick(Observation {
+        advancement: Advancement::Frozen,
+        ..view(11, 0, &floor())
+    });
+    assert!(actor.preview_armed() && actor.active_execution().is_none());
+    let rejected = actor.tick(view(12, 0, &HitGrid::new(1, 1)));
+    assert_eq!(rejected, RuntimeOutput::default());
+    assert_eq!(
+        actor.take_preview_error(),
+        Some(PreviewError::Rejected(StartError::Rejected(
+            OperationRejection::TargetNotVisible
+        )))
+    );
+    actor.arm_preview(actor.control_epoch(), run()).unwrap();
+    let hits = floor();
+    let mut wet = view(13, 0, &hits);
+    wet.state.in_water = true;
+    let emergency = actor.tick(wet);
+    assert!(emergency.result.is_none() && emergency.control.unwrap().jump);
+    assert!(actor.is_idle());
+    actor.tick(view(14, 0, &floor()));
+    assert_eq!(actor.tick(view(15, 0, &floor())), RuntimeOutput::default());
+}
+
+#[test]
+fn fixed_preview_requires_original_start_and_uses_actor_cancellation() {
+    use crate::nav::PathStep;
+    let mut actor = ready();
+    let epoch = actor.control_epoch();
+    let fixed = || PreviewRun::Fixed {
+        start: BlockPos::new(0, 64, 0),
+        target: GOAL,
+        steps: vec![
+            PathStep::MoveTo {
+                target: BlockPos::new(0, 64, 1),
+            },
+            PathStep::MoveTo { target: GOAL },
+        ],
+        allow_water: false,
+    };
+    actor.arm_preview(epoch, fixed()).unwrap();
+    assert_eq!(actor.tick(view(11, 1, &floor())), RuntimeOutput::default());
+    assert_eq!(actor.take_preview_error(), Some(PreviewError::StartChanged));
+    actor.arm_preview(epoch, fixed()).unwrap();
+    assert!(actor.tick(view(12, 0, &floor())).control.unwrap().forward > 0.0);
+    let id = actor.active_execution().unwrap();
+    assert_eq!(id.sequence(), 1);
+    assert_eq!(actor.follower().unwrap().steps().len(), 2);
+    assert_stop(&actor.cancel_operation(epoch, id).unwrap());
+    assert!(actor.follower().is_none());
+}
+
+#[test]
 fn admission_uses_latest_hits_and_preserves_active_operation() {
     let mut actor = BotActor::new(BotId(1));
     let epoch = actor.control_epoch();

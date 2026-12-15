@@ -4,14 +4,15 @@ use super::execution::{
     StopError,
 };
 use super::perception::BotPerception;
-use super::{BotObservation, Observation, PerceptionDebug, WorldView};
+use super::{BotObservation, Observation, PerceptionDebug, PreviewError, PreviewRun, WorldView};
 use crate::action::{TickContext, emit_clean_stop};
 use crate::control::BotActionBuilder;
 use crate::ipc::proto::v1::{BotEventBatch, BotTickState};
 use crate::operation::{
-    InterruptReason, Operation, OperationContext, OperationRejection, OperationStatus,
+    InterruptReason, MoveToProgress, OperationContext, OperationRejection, OperationStatus,
+    PathFollower,
 };
-use crate::reflex::{OperationKind, RecoveryOutcome, ReflexController};
+use crate::reflex::{RecoveryOutcome, ReflexController};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BotId(pub u32);
@@ -22,6 +23,9 @@ pub struct BotActor {
     perception: BotPerception,
     reflex: ReflexController,
     active: Option<Execution>,
+    pending: Option<PreviewRun>,
+    preview_error: Option<PreviewError>,
+    progress: Option<MoveToProgress>,
     last_execution: u64,
     generation: u64,
 }
@@ -40,6 +44,9 @@ impl BotActor {
             perception: BotPerception::new(max_dist),
             reflex: ReflexController::default(),
             active: None,
+            pending: None,
+            preview_error: None,
+            progress: None,
             last_execution: 0,
             generation: 0,
         }
@@ -75,9 +82,33 @@ impl BotActor {
         self.active.as_ref().map(|execution| execution.id)
     }
 
+    pub fn follower(&self) -> Option<&PathFollower> {
+        self.active.as_ref()?.follower()
+    }
+
+    /// Includes the final sample on the tick that completed or failed a MoveTo.
+    pub fn movement_progress(&self) -> Option<MoveToProgress> {
+        self.progress
+    }
+
+    /// Reserve the next advancing observation without accepting an operation yet.
+    pub fn arm_preview(&mut self, epoch: ControlEpoch, run: PreviewRun) -> Result<(), StartError> {
+        self.check_start(epoch)?;
+        self.pending = Some(run);
+        Ok(())
+    }
+
+    pub fn take_preview_error(&mut self) -> Option<PreviewError> {
+        self.preview_error.take()
+    }
+
+    pub fn preview_armed(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// No ordinary operation. A reflex may still own the controls.
     pub fn is_idle(&self) -> bool {
-        self.active.is_none()
+        self.active.is_none() && self.pending.is_none()
     }
 
     pub fn active_reflex(&self) -> Option<InterruptReason> {
@@ -98,16 +129,11 @@ impl BotActor {
         }
     }
 
-    /// Admit against the latest observation. Controls begin on the next advancing tick.
-    pub fn start_operation(
-        &mut self,
-        epoch: ControlEpoch,
-        request: OperationRequest,
-    ) -> Result<ExecutionId, StartError> {
+    fn check_start(&self, epoch: ControlEpoch) -> Result<OperationContext<'_>, StartError> {
         if epoch != self.control_epoch() {
             return Err(StartError::StaleEpoch);
         }
-        if self.active.is_some() {
+        if !self.is_idle() {
             return Err(StartError::Busy);
         }
         let state = self
@@ -124,18 +150,62 @@ impl BotActor {
         if self.navigation_blocked() {
             return Err(StartError::NavigationBlocked);
         }
-        let ctx = OperationContext {
+        Ok(OperationContext {
             tick: TickContext::new(state, &self.perception.fog),
             visibility: &self.perception.visibility,
-        };
-        let next = self
-            .last_execution
-            .checked_add(1)
-            .expect("execution IDs exhausted");
-        let id = ExecutionId(self.id, next);
+        })
+    }
+
+    fn next_id(&self) -> ExecutionId {
+        ExecutionId(
+            self.id,
+            self.last_execution
+                .checked_add(1)
+                .expect("execution IDs exhausted"),
+        )
+    }
+
+    /// Admit against the latest observation. Controls begin on the next advancing tick.
+    pub fn start_operation(
+        &mut self,
+        epoch: ControlEpoch,
+        request: OperationRequest,
+    ) -> Result<ExecutionId, StartError> {
+        let ctx = self.check_start(epoch)?;
+        let id = self.next_id();
         self.active = Some(Execution::start(id, request, &ctx, self.clock.now())?);
-        self.last_execution = next;
+        self.last_execution = id.1;
+        self.progress = None;
         Ok(id)
+    }
+
+    fn admit_preview(&mut self, run: PreviewRun) -> Result<(), PreviewError> {
+        use PreviewError::Rejected;
+        let epoch = self.control_epoch();
+        match run {
+            PreviewRun::Dynamic(request) => {
+                self.start_operation(epoch, OperationRequest::MoveTo(request))
+                    .map_err(Rejected)?;
+            }
+            PreviewRun::Fixed {
+                start,
+                target,
+                steps,
+                allow_water,
+            } => {
+                let ctx = self.check_start(epoch).map_err(Rejected)?;
+                if ctx.tick.feet_block() != start {
+                    return Err(PreviewError::StartChanged);
+                }
+                ctx.admit_walk_target(target)
+                    .map_err(|e| Rejected(StartError::Rejected(e)))?;
+                let id = self.next_id();
+                self.active =
+                    Some(Execution::fixed(id, start, steps, allow_water).map_err(Rejected)?);
+                self.last_execution = id.1;
+            }
+        }
+        Ok(())
     }
 
     /// Stop only the named execution, even when the simulation is frozen.
@@ -175,6 +245,9 @@ impl BotActor {
     }
 
     fn invalidate_epoch(&mut self) {
+        self.pending = None;
+        self.preview_error = None;
+        self.progress = None;
         self.generation = self
             .generation
             .checked_add(1)
@@ -186,8 +259,8 @@ impl BotActor {
         let mut out = BotActionBuilder::new(self.id.0);
         let result = if let Some(mut active) = self.active.take() {
             let status = match interrupt {
-                Some(reason) => active.operation.interrupt(reason, &mut out),
-                None => active.operation.cancel(&mut out),
+                Some(reason) => active.operation().1.interrupt(reason, &mut out),
+                None => active.operation().1.cancel(&mut out),
             };
             let state = self
                 .perception
@@ -236,14 +309,10 @@ impl BotActor {
             return RuntimeOutput::default();
         };
         self.perception.update(state, observe);
+        self.preview_error = None;
         let state = self.perception.state.as_deref().expect("fresh observation");
         let tick = TickContext::new(state, &self.perception.fog);
-        let operation = self.active.as_mut().map(|active| {
-            (
-                OperationKind::MoveTo,
-                active.operation.as_mut() as &mut dyn Operation,
-            )
-        });
+        let operation = self.active.as_mut().map(Execution::operation);
         if let Some(frame) = self.reflex.tick(&tick, now, operation) {
             // The controller already interrupted the operation and built its replacement frame.
             let result = frame.interrupt.and_then(|reason| {
@@ -271,17 +340,24 @@ impl BotActor {
         {
             return RuntimeOutput::default();
         }
+        self.progress = None;
+        if let Some(run) = self.pending.take()
+            && let Err(err) = self.admit_preview(run)
+        {
+            self.preview_error = Some(err);
+            return RuntimeOutput::default();
+        }
         let Some(mut active) = self.active.take() else {
             return RuntimeOutput::default();
         };
+        let state = self.perception.state.as_deref().expect("fresh observation");
         let ctx = OperationContext {
-            tick,
+            tick: TickContext::new(state, &self.perception.fog),
             visibility: &self.perception.visibility,
         };
         let mut out = BotActionBuilder::new(self.id.0);
-        let status = active
-            .operation
-            .tick_at(active.operation_time(now), &ctx, &mut out);
+        let (status, progress) = active.tick(now, &ctx, &mut out);
+        self.progress = progress;
         let result = if status == OperationStatus::Running {
             self.active = Some(active);
             None

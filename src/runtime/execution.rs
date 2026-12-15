@@ -1,9 +1,12 @@
 use super::BotId;
+use crate::control::BotActionBuilder;
 use crate::ipc::proto::v1::BotActionFrame;
+use crate::nav::{BlockPos, GaitPolicy, PathStep};
 use crate::operation::{
-    InterruptReason, MoveTo, MoveToRequest, OperationContext, OperationRejection, OperationStatus,
+    InterruptReason, MoveTo, MoveToProgress, MoveToRequest, Operation, OperationContext,
+    OperationRejection, OperationStatus, PathFollower,
 };
-use crate::reflex::InterruptionReport;
+use crate::reflex::{InterruptionReport, OperationKind};
 
 /// Actor-local identities include the bot so a token cannot target a different bot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +14,35 @@ pub struct ExecutionId(pub(super) BotId, pub(super) u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ControlEpoch(pub(super) BotId, pub(super) u64);
+
+impl ExecutionId {
+    pub fn sequence(self) -> u64 {
+        self.1
+    }
+}
+
+impl ControlEpoch {
+    pub fn generation(self) -> u64 {
+        self.1
+    }
+}
+
+/// Local debugger only: revalidate the displayed goal on the next advancing tick.
+pub enum PreviewRun {
+    Dynamic(MoveToRequest),
+    Fixed {
+        start: BlockPos,
+        target: BlockPos,
+        steps: Vec<PathStep>,
+        allow_water: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewError {
+    StartChanged,
+    Rejected(StartError),
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum OperationRequest {
@@ -60,8 +92,12 @@ pub struct RuntimeOutput {
 
 pub(super) struct Execution {
     pub id: ExecutionId,
-    pub operation: Box<MoveTo>,
-    clock_offset: u64,
+    run: Run,
+}
+
+enum Run {
+    Dynamic(Box<MoveTo>, u64),
+    Fixed(Box<PathFollower>),
 }
 
 impl Execution {
@@ -78,14 +114,50 @@ impl Execution {
         };
         Ok(Self {
             id,
-            operation: Box::new(operation),
             // MoveTo measures time from the raw admission tick, not actor creation.
-            clock_offset: ctx.tick.state.server_tick - now,
+            run: Run::Dynamic(Box::new(operation), ctx.tick.state.server_tick - now),
         })
     }
 
-    pub fn operation_time(&self, now: u64) -> u64 {
-        self.clock_offset + now
+    pub fn fixed(
+        id: ExecutionId,
+        start: BlockPos,
+        steps: Vec<PathStep>,
+        allow_water: bool,
+    ) -> Result<Self, StartError> {
+        let mut profile = PathFollower::walking_profile(GaitPolicy::Walk);
+        profile.allow_water = allow_water;
+        let follower = PathFollower::new(start, steps, &profile).map_err(StartError::Rejected)?;
+        Ok(Self {
+            id,
+            run: Run::Fixed(Box::new(follower)),
+        })
+    }
+
+    pub fn operation(&mut self) -> (OperationKind, &mut dyn Operation) {
+        match &mut self.run {
+            Run::Dynamic(m, _) => (OperationKind::MoveTo, m.as_mut()),
+            Run::Fixed(f) => (OperationKind::FixedPath, f.as_mut()),
+        }
+    }
+
+    pub fn follower(&self) -> Option<&PathFollower> {
+        match &self.run {
+            Run::Dynamic(m, _) => m.follower(),
+            Run::Fixed(f) => Some(f),
+        }
+    }
+
+    pub fn tick(
+        &mut self,
+        now: u64,
+        ctx: &OperationContext<'_>,
+        out: &mut BotActionBuilder,
+    ) -> (OperationStatus, Option<MoveToProgress>) {
+        match &mut self.run {
+            Run::Dynamic(m, offset) => (m.tick_at(*offset + now, ctx, out), Some(m.progress())),
+            Run::Fixed(f) => (f.tick(ctx, out), None),
+        }
     }
 
     /// Consume the execution so a later command cannot report it again.
