@@ -83,6 +83,11 @@ fn populations(world: &WorldView<'_>) {
             }
         }
         report(&format!("{count} actors: idle tick"), individual);
+        println!(
+            "batch over 50 ms: {}/{}",
+            batches.iter().filter(|&&n| n > 50_000_000).count(),
+            batches.len()
+        );
         report(&format!("{count} actors: whole batch"), batches);
         println!("warm RSS KiB={}", rss());
     }
@@ -254,6 +259,128 @@ fn navigation() {
     }
 }
 
+/// Fixed-memory, unpaced single-actor soak. Each 100-tick cycle uses real DDA
+/// and scripted state feedback, not a physics simulation. Do not recreate the actor.
+fn soak(world: &WorldView<'_>, cycles: u64) {
+    use litmus_engine::operation::{InterruptReason, OperationStatus, WaitRequest};
+    use litmus_engine::reflex::RecoveryOutcome;
+    let mut actor = BotActor::new(BotId(1));
+    let mut pose = (0.0, 18.0);
+    // Microsecond bins; retain no per-tick records. Touch all pages before sampling RSS.
+    let mut bins = vec![0_u64; 50_001];
+    black_box(&mut bins).fill(0);
+    let mut worst = 0;
+    let mut misses = 0;
+    let mut total = 0_u128;
+    let mut controls = 0;
+    let start = Instant::now();
+    let mut window = start;
+    for cycle in 0..cycles {
+        for step in 0..100 {
+            let t = Instant::now();
+            let mut s = state(1, cycle * 100 + step + 1);
+            match step {
+                0 => s.pitch = 52.0,
+                2 => {
+                    actor
+                        .start_operation(
+                            actor.control_epoch(),
+                            OperationRequest::MoveTo(MoveToRequest::walking(BlockPos::new(
+                                0, 64, 4,
+                            ))),
+                        )
+                        .unwrap();
+                }
+                6 => s.health = 18.0,
+                8 => {
+                    actor
+                        .start_operation(
+                            actor.control_epoch(),
+                            OperationRequest::Scan(ScanRequest::new(ScanPattern::Surroundings)),
+                        )
+                        .unwrap();
+                }
+                44 => {
+                    actor
+                        .start_operation(
+                            actor.control_epoch(),
+                            OperationRequest::Wait(WaitRequest { ticks: 20 }),
+                        )
+                        .unwrap();
+                }
+                70..=79 => {
+                    s.in_water = true;
+                    s.air = 40;
+                }
+                _ => {}
+            }
+            if (8..=39).contains(&step) {
+                (s.yaw, s.pitch) = pose;
+            }
+            let out = actor.tick_world(s, world, Advancement::Realtime);
+            let ns = t.elapsed().as_nanos();
+            total += ns;
+            worst = worst.max(ns);
+            misses += u64::from(ns > 50_000_000);
+            bins[(ns / 1000).min(50_000) as usize] += 1;
+            controls += u64::from(out.control.is_some());
+            if (8..=39).contains(&step) {
+                let frame = out.control.as_ref().unwrap();
+                pose = (frame.yaw, frame.pitch);
+            }
+            let expected = match step {
+                6 => Some(OperationStatus::Interrupted(InterruptReason::DamageTaken)),
+                39 | 63 => Some(OperationStatus::Completed),
+                _ => None,
+            };
+            assert_eq!(
+                out.result.map(|r| r.status),
+                expected,
+                "cycle {cycle} step {step}"
+            );
+            match step {
+                2 => assert!(out.control.unwrap().forward > 0.0),
+                39 => assert_eq!(out.scan_summary.unwrap().viewpoints_completed, 10),
+                70..=79 => assert!(out.control.unwrap().jump),
+                80 => assert_eq!(
+                    out.reflex_report.unwrap().outcome,
+                    RecoveryOutcome::Recovered
+                ),
+                _ => {}
+            }
+        }
+        if cycle == 0 || (cycle + 1) % 100 == 0 || cycle + 1 == cycles {
+            println!(
+                "ticks={} elapsed_s={:.3} window_ms={:.1} RSS_KiB={}",
+                (cycle + 1) * 100,
+                start.elapsed().as_secs_f64(),
+                window.elapsed().as_secs_f64() * 1000.0,
+                rss()
+            );
+            window = Instant::now();
+        }
+    }
+    let ticks = cycles * 100;
+    let percentile = |p: u64| {
+        let mut count = 0;
+        bins.iter()
+            .position(|n| {
+                count += n;
+                count >= (ticks * p).div_ceil(1000)
+            })
+            .unwrap()
+    };
+    println!(
+        "ticks={ticks} controls={controls} misses={misses} mean_us={:.2} p50_us={} p95_us={} p99_us={} p999_us={} max_us={:.2}",
+        total as f64 / ticks as f64 / 1000.0,
+        percentile(500),
+        percentile(950),
+        percentile(990),
+        percentile(999),
+        worst as f64 / 1000.0
+    );
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let slab = scene::build_demo_slab()?;
     let arena = ShmArena::open(&slab.path)?;
@@ -266,6 +393,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         palette: &NavPalette::default(),
         retina: &RetinaTable::default(),
     };
+    if let Some(cycles) = std::env::args().nth(1) {
+        let cycles = cycles.parse::<u64>()?;
+        if !(1..=1_000_000).contains(&cycles) {
+            return Err("expected 1..=1000000 soak cycles of 100 ticks".into());
+        }
+        soak(&world, cycles);
+        return Ok(());
+    }
     navigation();
     world_operations(&world);
     populations(&world);
