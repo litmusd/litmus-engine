@@ -20,6 +20,7 @@ mod overlay;
 mod tests;
 use navigation::{Command, Navigation};
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs::{File, OpenOptions};
@@ -48,7 +49,7 @@ use litmus_engine::vision::{
     LIGHT_PLANE_BYTES, LocalChunkGrid, MASK_PLANE_BYTES, META_STRIDE, RayHit, RetinaTable,
     SHM_MAGIC, SHM_VERSION, SLOT_STRIDE, STATE_ID_PLANE_BYTES, SectionKey, SemanticFlags, ShmArena,
     ShmArenaDescriptor, ShmSectionRef, TrackedEntity, VisibleEntity, WorldMirror, WorldRayBuffer,
-    local_index, scan_entities, scan_retina, scan_retina_with_visitor,
+    local_index, scan_entities, scan_retina,
 };
 
 const HOLD_DECAY: Duration = Duration::from_millis(220);
@@ -177,6 +178,9 @@ fn parse_args() -> Result<CliArgs, String> {
             "--max-dist" => {
                 let v = args.next().ok_or("--max-dist requires float")?;
                 cfg.max_dist = v.parse().map_err(|_| format!("invalid --max-dist: {v}"))?;
+                if !cfg.max_dist.is_finite() || cfg.max_dist <= 0.0 {
+                    return Err("--max-dist must be positive and finite".into());
+                }
             }
             "--ppm" => {
                 let p = args.next().ok_or("--ppm requires an output path")?;
@@ -628,13 +632,14 @@ fn entity_ascii(cat: EntityCategory) -> char {
     }
 }
 
-fn format_entity_hud(entities: &[VisibleEntity]) -> String {
+fn format_entity_hud(entities: &[impl Borrow<VisibleEntity>]) -> String {
     if entities.is_empty() {
         return "entities=0".to_string();
     }
     let preview: Vec<String> = entities
         .iter()
         .take(4)
+        .map(Borrow::borrow)
         .map(|e| format!("{} {:.1}m", e.short_name(), e.distance))
         .collect();
     if entities.len() > 4 {
@@ -651,7 +656,7 @@ fn format_entity_hud(entities: &[VisibleEntity]) -> String {
 
 fn compose_frame_rgb(
     grid: &HitGrid,
-    entities: &[VisibleEntity],
+    entities: &[impl Borrow<VisibleEntity>],
     max_dist: f32,
     rgb_buf: &mut Vec<[u8; 3]>,
 ) {
@@ -666,6 +671,7 @@ fn compose_frame_rgb(
     let sky = [115.0f32, 170.0, 235.0];
     // Paint farthest-to-nearest so closer entities win overlaps.
     for e in entities.iter().rev() {
+        let e = e.borrow();
         let x0 = ((e.screen_bbox[0] * w as f32).floor() as usize).min(w - 1);
         let x1 = ((e.screen_bbox[2] * w as f32).ceil() as usize)
             .saturating_sub(1)
@@ -708,7 +714,7 @@ fn compose_frame_rgb(
 
 fn render_ansi_halfblock(
     grid: &HitGrid,
-    entities: &[VisibleEntity],
+    entities: &[impl Borrow<VisibleEntity>],
     max_dist: f32,
     raw_mode: bool,
     rgb_buf: &mut Vec<[u8; 3]>,
@@ -735,7 +741,7 @@ fn render_ansi_halfblock(
 
 fn render_ascii(
     grid: &HitGrid,
-    entities: &[VisibleEntity],
+    entities: &[impl Borrow<VisibleEntity>],
     max_dist: f32,
     raw_mode: bool,
     out: &mut impl Write,
@@ -752,7 +758,7 @@ fn render_ascii(
 
 fn ascii_pixel(
     grid: &HitGrid,
-    entities: &[VisibleEntity],
+    entities: &[impl Borrow<VisibleEntity>],
     max_dist: f32,
     x: usize,
     y: usize,
@@ -764,6 +770,7 @@ fn ascii_pixel(
     let nx = (x as f32 + 0.5) / w as f32;
     let ny = (y as f32 + 0.5) / h as f32;
     let entity_glyph = entities.iter().find_map(|e| {
+        let e = e.borrow();
         let [x0, y0, x1, y1] = e.screen_bbox;
         let front_dist = (e.distance - 0.5 * e.width).max(0.0);
         (nx >= x0 && nx <= x1 && ny >= y0 && ny <= y1 && front_dist <= terrain_dist)
@@ -788,7 +795,7 @@ fn ascii_pixel(
 fn write_ppm(
     path: &Path,
     grid: &HitGrid,
-    entities: &[VisibleEntity],
+    entities: &[impl Borrow<VisibleEntity>],
     max_dist: f32,
     scale: usize,
 ) -> io::Result<()> {
@@ -979,6 +986,25 @@ fn run_live_bot_view(cfg: &CliArgs, socket_path: &Path) -> Result<(), Box<dyn st
     result
 }
 
+/// Merge a clean cancellation into manual input so a look-only takeover stops
+/// movement, while explicit manual movement and held actions still win.
+fn manual_frame(builder: BotActionBuilder, stop: Option<v1::BotActionFrame>) -> v1::BotActionFrame {
+    let mut frame = builder.build();
+    if let Some(stop) = stop {
+        if !frame.has_movement {
+            frame.has_movement = stop.has_movement;
+        }
+        let unchanged = v1::HeldActionMode::HeldActionUnchanged as i32;
+        if frame.attack_mode == unchanged {
+            frame.attack_mode = stop.attack_mode;
+        }
+        if frame.use_mode == unchanged {
+            frame.use_mode = stop.use_mode;
+        }
+    }
+    frame
+}
+
 fn live_loop(
     cfg: &CliArgs,
     client: &mut LitmusClient,
@@ -1000,20 +1026,9 @@ fn live_loop(
     let mut mirror = WorldMirror::new();
     mirror.sync_from_arena(arena);
     let mut entity_mirror = EntityMirror::new();
-    let mut visible_entities: Vec<VisibleEntity> = Vec::new();
     let mut rgb_buf: Vec<[u8; 3]> = Vec::new();
-
     let table = RetinaTable::default();
-    let mut ray_buf = WorldRayBuffer::with_capacity(table.len());
-    let mut hit_grid = HitGrid::new(table.width(), table.height());
-    let hit_mask = SemanticFlags::from_bits(
-        SemanticFlags::SOLID.bits()
-            | SemanticFlags::LIQUID.bits()
-            | SemanticFlags::HAZARDOUS.bits()
-            | SemanticFlags::INTERACTABLE.bits(),
-    );
-
-    let mut nav = Navigation::default();
+    let mut nav = Navigation::new(target.bot_id, cfg.max_dist);
     let mut display = overlay::Display::default();
     let mut last_sent_axes = (0.0f32, 0.0f32, false, false, false);
     let mut last_action_send = Instant::now();
@@ -1114,16 +1129,15 @@ fn live_loop(
                 || input.continuous_attack
                 || input.continuous_use;
             let takeover = manual && nav.active();
-            if let Some(stop) = nav.input(manual, input.nav_commands.drain(..), &hit_grid) {
-                client.send_action(stop)?;
-            }
-            if !builder.is_empty()
-                && nav.reflex.active().is_none()
-                && (respawn || nav.state.as_ref().is_some_and(|s| s.is_alive))
-            {
-                client.send_action(builder)?;
+            let stop = nav.input(manual, input.nav_commands.drain(..));
+            let can_manual = nav.actor.active_reflex().is_none()
+                && (respawn || nav.state().is_some_and(|s| s.is_alive));
+            if !builder.is_empty() && can_manual {
+                client.send_action(manual_frame(builder, stop))?;
                 last_sent_axes = axes;
                 last_action_send = Instant::now();
+            } else if let Some(stop) = stop {
+                client.send_action(stop)?;
             }
             if std::mem::take(&mut input.pending_step_tick) {
                 match control_tick(client, v1::TickMode::Step) {
@@ -1132,14 +1146,7 @@ fn live_loop(
                 }
             }
             if redraw || takeover {
-                display.draw(
-                    &nav,
-                    &hit_grid,
-                    &visible_entities,
-                    cfg.max_dist,
-                    cfg.ascii,
-                    gate.frozen,
-                )?;
+                display.draw(&nav, cfg.max_dist, cfg.ascii, gate.frozen)?;
             }
         }
 
@@ -1159,8 +1166,8 @@ fn live_loop(
                 entity_mirror.ingest_batch(&batch);
             }
             ServerPush::BotEventBatch(batch) => {
-                if batch.bot_id == target.bot_id && interactive {
-                    nav.reflex.events(&batch);
+                if batch.bot_id == target.bot_id {
+                    nav.actor.ingest_events(&batch);
                     if let Some(ev) = batch.events.last() {
                         last_event_note = format_bot_event(ev);
                     }
@@ -1168,9 +1175,7 @@ fn live_loop(
             }
             ServerPush::BotTickState(state) => {
                 if state.bot_id != target.bot_id
-                    || nav
-                        .state
-                        .as_ref()
+                    || nav.state()
                         .is_some_and(|old| state.server_tick <= old.server_tick)
                 {
                     continue;
@@ -1183,39 +1188,27 @@ fn live_loop(
                 let origin = [state.x as f32, eye_y, state.z as f32];
 
                 let grid = LocalChunkGrid::snapshot(&mirror, arena, dim_id, origin[0], origin[2]);
-                let basis = CameraBasis::from_mc_degrees(state.yaw, state.pitch);
-                let entity_params = EntityVisionParams {
-                    max_dist: cfg.max_dist,
-                    self_entity_id: (state.entity_id != 0).then_some(state.entity_id),
-                    ..Default::default()
-                };
+                let entities = entity_mirror.entities_in(&state.dimension);
+                let advancement = gate.advance(state.server_tick);
                 let t0 = Instant::now();
-                scan_retina_with_visitor(
-                    &grid,
-                    origin,
-                    state.yaw,
-                    state.pitch,
-                    cfg.max_dist,
-                    SemanticFlags::from_bits(hit_mask.bits() | SemanticFlags::CLIMBABLE.bits()),
-                    &table,
-                    &mut ray_buf,
-                    &mut hit_grid,
-                    &mut nav.visitor(&state),
-                );
-                scan_entities(
-                    entity_mirror.entities_in(&state.dimension),
-                    &grid,
-                    origin,
-                    &basis,
-                    &entity_params,
-                    &mut visible_entities,
-                );
+                let controls = nav.observe_world(state, &grid, entities, &table, advancement);
                 let elapsed_us = t0.elapsed().as_micros();
+                // Non-interactive captures are read-only, including during emergencies.
+                if interactive && let Some(frame) = controls {
+                    last_sent_axes = (0.0, 0.0, false, false, false);
+                    input.continuous_attack = false;
+                    input.continuous_use = false;
+                    client.send_action(frame)?;
+                }
+                let observation = nav.actor.observation().expect("fresh observation");
+                let state = observation.state;
+                let hit_grid = nav.actor.perception_debug().unwrap().hits;
+                let visible_entities = observation.visible_entities;
                 let hit_count = hit_grid.as_slice().iter().filter(|h| h.hit).count();
-                let entity_hud = format_entity_hud(&visible_entities);
+                let entity_hud = format_entity_hud(visible_entities);
 
                 display.header = format!(
-                    "{} #{} | tick={} | eye=({:.2},{:.2},{:.2}) yaw={:.1} pitch={:.1} | {} | chunks={} hits={}/{} | {} | scan={} us",
+                    "{} #{} | tick={} | eye=({:.2},{:.2},{:.2}) yaw={:.1} pitch={:.1} | {} | chunks={} hits={}/{} | {} | actor={} us",
                     target.name,
                     target.bot_id,
                     state.server_tick,
@@ -1238,39 +1231,19 @@ fn live_loop(
                         display.header,
                         last_event_note
                     );
-                    let advance = gate.advance(state.server_tick);
-                    if let Some(frame) = nav.observe(state, &hit_grid, advance) {
-                        // Operation/reflex frames supersede the manual input cache.
-                        last_sent_axes = (0.0, 0.0, false, false, false);
-                        input.continuous_attack = false;
-                        input.continuous_use = false;
-                        client.send_action(frame)?;
-                    }
                     if !cfg.ascii {
-                        compose_frame_rgb(
-                            &hit_grid,
-                            &visible_entities,
-                            cfg.max_dist,
-                            &mut display.rgb,
-                        );
+                        compose_frame_rgb(hit_grid, visible_entities, cfg.max_dist, &mut display.rgb);
                     }
-                    display.draw(
-                        &nav,
-                        &hit_grid,
-                        &visible_entities,
-                        cfg.max_dist,
-                        cfg.ascii,
-                        gate.frozen,
-                    )?;
+                    display.draw(&nav, cfg.max_dist, cfg.ascii, gate.frozen)?;
                 } else {
                     let mut out = BufWriter::new(stdout.lock());
                     writeln!(out, "{}", display.header)?;
                     if cfg.ascii {
-                        render_ascii(&hit_grid, &visible_entities, cfg.max_dist, false, &mut out)?;
+                        render_ascii(hit_grid, visible_entities, cfg.max_dist, false, &mut out)?;
                     } else {
                         render_ansi_halfblock(
-                            &hit_grid,
-                            &visible_entities,
+                            hit_grid,
+                            visible_entities,
                             cfg.max_dist,
                             false,
                             &mut rgb_buf,
@@ -1283,8 +1256,8 @@ fn live_loop(
                 if let Some(ppm_path) = &cfg.ppm_path {
                     write_ppm(
                         ppm_path,
-                        &hit_grid,
-                        &visible_entities,
+                        hit_grid,
+                        visible_entities,
                         cfg.max_dist,
                         cfg.scale,
                     )?;

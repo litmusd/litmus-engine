@@ -1,15 +1,17 @@
 //! Live preview: compare a validated fixed path with a goal-driven MoveTo.
 
 use litmus_engine::action::TickContext;
-use litmus_engine::control::BotActionBuilder;
 use litmus_engine::ipc::proto::v1::{BotActionFrame, BotTickState, PaletteSync};
 use litmus_engine::nav::{BlockPos, GaitPolicy, MoveProfile, NavPlanner, PathStep, PlanResult};
 use litmus_engine::operation::{
-    InterruptReason, MoveTo, MoveToRequest, Operation, OperationContext, OperationFailure,
-    OperationStatus, PathFollower,
+    InterruptReason, MoveToRequest, OperationContext, OperationFailure, OperationStatus,
+    PathFollower,
 };
-use litmus_engine::reflex::{InterruptionReport, OperationKind, ReflexController};
-use litmus_engine::vision::{FogOfWar, FogRayVisitor, HitGrid, NavPalette, VisibilityFrame};
+use litmus_engine::reflex::InterruptionReport;
+use litmus_engine::runtime::{
+    Advancement, BotActor, BotId, PreviewError, PreviewRun, RuntimeOutput, WorldView,
+};
+use litmus_engine::vision::{FogOfWar, LocalChunkGrid, NavPalette, RetinaTable, TrackedEntity};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
@@ -39,12 +41,18 @@ impl TickGate {
         }
     }
 
-    pub fn advance(&mut self, tick: u64) -> bool {
-        !self.frozen
-            || self
-                .steps
-                .pop_front_if(|requested| *requested <= tick)
-                .is_some()
+    pub fn advance(&mut self, tick: u64) -> Advancement {
+        if !self.frozen {
+            Advancement::Realtime
+        } else if self
+            .steps
+            .pop_front_if(|requested| *requested <= tick)
+            .is_some()
+        {
+            Advancement::Step
+        } else {
+            Advancement::Frozen
+        }
     }
 }
 
@@ -53,20 +61,6 @@ pub struct Preview {
     pub steps: Vec<PathStep>,
     pub partial: bool,
     pub description: String,
-}
-
-enum Run {
-    Fixed(Box<PathFollower>),
-    Dynamic(Box<MoveTo>),
-}
-
-impl Run {
-    fn operation(&mut self) -> (OperationKind, &mut dyn Operation) {
-        match self {
-            Self::Fixed(f) => (OperationKind::FixedPath, f.as_mut()),
-            Self::Dynamic(m) => (OperationKind::MoveTo, m.as_mut()),
-        }
-    }
 }
 
 fn failure_label(reason: OperationFailure) -> String {
@@ -78,25 +72,19 @@ fn failure_label(reason: OperationFailure) -> String {
     }
 }
 
-#[derive(Default)]
 pub struct Navigation {
-    pub fog: FogOfWar,
+    pub actor: BotActor,
     palette: NavPalette,
     names: std::collections::HashMap<u32, String>,
-    visibility: VisibilityFrame,
     planner: NavPlanner,
-    pub state: Option<Box<BotTickState>>,
     pub target: Option<BlockPos>,
     pub preview: Option<Preview>,
-    armed: Option<Command>,
-    run: Option<Run>,
-    paused_ticks: u64,
-    pub reflex: ReflexController,
     pub history: std::collections::VecDeque<InterruptionReport>,
     pub message: String,
     pub show_map: bool,
     land_only: bool,
     pub output: Option<BotActionFrame>,
+    pub last_result: Option<litmus_engine::runtime::OperationResult>,
 }
 
 pub fn feet(state: &BotTickState) -> BlockPos {
@@ -104,6 +92,33 @@ pub fn feet(state: &BotTickState) -> BlockPos {
 }
 
 impl Navigation {
+    pub fn new(id: u32, max_dist: f32) -> Self {
+        Self {
+            actor: BotActor::with_scan_distance(BotId(id), max_dist),
+            palette: NavPalette::default(),
+            names: Default::default(),
+            planner: NavPlanner::new(),
+            target: None,
+            preview: None,
+            history: Default::default(),
+            message: String::new(),
+            show_map: false,
+            land_only: false,
+            output: None,
+            last_result: None,
+        }
+    }
+
+    pub fn state(&self) -> Option<&BotTickState> {
+        self.actor.observation().map(|o| o.state)
+    }
+    pub fn fog(&self) -> &FogOfWar {
+        self.actor
+            .perception_debug()
+            .expect("displayed observation")
+            .fog
+    }
+
     pub fn sync_palette(&mut self, sync: PaletteSync) {
         self.palette = NavPalette::from_proto(&sync);
         self.names = sync
@@ -117,18 +132,6 @@ impl Navigation {
         self.names.get(&u32::from(id)).map(String::as_str)
     }
 
-    /// Call before scanning. Never carry personal terrain across dimensions.
-    pub fn visitor(&mut self, state: &BotTickState) -> FogRayVisitor<'_> {
-        if self
-            .state
-            .as_ref()
-            .is_some_and(|old| old.dimension != state.dimension)
-        {
-            self.fog.clear();
-        }
-        FogRayVisitor::new(&mut self.fog, &self.palette)
-    }
-
     pub fn profile(&self) -> MoveProfile {
         MoveProfile {
             allow_water: !self.land_only,
@@ -137,22 +140,17 @@ impl Navigation {
     }
 
     pub fn active(&self) -> bool {
-        self.armed.is_some() || self.run.is_some()
-    }
-
-    fn follower(&self) -> Option<&PathFollower> {
-        match self.run.as_ref()? {
-            Run::Fixed(f) => Some(f),
-            Run::Dynamic(m) => m.follower(),
-        }
+        !self.actor.is_idle()
     }
 
     pub fn cursor(&self) -> usize {
-        self.follower().map_or(0, PathFollower::completed_steps)
+        self.actor
+            .follower()
+            .map_or(0, PathFollower::completed_steps)
     }
 
     pub fn route(&self) -> &[PathStep] {
-        if let Some(f) = self.follower() {
+        if let Some(f) = self.actor.follower() {
             f.steps()
         } else {
             self.preview.as_ref().map_or(&[], |p| &p.steps)
@@ -160,13 +158,13 @@ impl Navigation {
     }
 
     pub fn admission(&self, target: BlockPos) -> Result<(), String> {
-        let state = self.state.as_ref().ok_or("Waiting for observation")?;
+        let state = self.state().ok_or("Waiting for observation")?;
         if !state.is_alive {
             return Err("Bot is dead".into());
         }
         OperationContext {
-            tick: TickContext::new(state, &self.fog),
-            visibility: &self.visibility,
+            tick: TickContext::new(state, self.fog()),
+            visibility: self.actor.perception_debug().unwrap().visibility,
         }
         .admit_walk_target(target)
         .map_err(|e| format!("Rejected: {e:?}"))
@@ -177,7 +175,6 @@ impl Navigation {
         &mut self,
         manual: bool,
         commands: impl Iterator<Item = Command>,
-        grid: &HitGrid,
     ) -> Option<BotActionFrame> {
         let mut stop = if manual && self.active() {
             self.cancel("Manual override")
@@ -187,7 +184,7 @@ impl Navigation {
         for cmd in commands {
             if manual && matches!(cmd, Command::Execute | Command::Dynamic) {
                 self.message = "Release manual controls and turn off toggles before running".into();
-            } else if let Some(frame) = self.command(cmd, grid) {
+            } else if let Some(frame) = self.command(cmd) {
                 stop = Some(frame);
             }
         }
@@ -195,10 +192,10 @@ impl Navigation {
     }
 
     /// Operate on exactly the image shown, including while the server is paused.
-    fn command(&mut self, cmd: Command, grid: &HitGrid) -> Option<BotActionFrame> {
+    fn command(&mut self, cmd: Command) -> Option<BotActionFrame> {
         match cmd {
             Command::ToggleMap => self.show_map = !self.show_map,
-            _ if self.reflex.blocks_navigation() => {
+            _ if self.actor.navigation_blocked() => {
                 self.message = "Navigation suspended until the hazard clears".into();
             }
             Command::Cancel => return self.cancel("Cancelled"),
@@ -212,6 +209,11 @@ impl Navigation {
                 self.preview = None;
                 self.target = None;
                 self.output = None;
+                let Some(view) = self.actor.perception_debug() else {
+                    self.message = "Waiting for observation".into();
+                    return None;
+                };
+                let grid = view.hits;
                 let hit = grid.get(grid.width() / 2, grid.height() / 2);
                 self.message = if hit.hit {
                     // Select the block, not its hit face. Check walkability on plan/run.
@@ -234,19 +236,35 @@ impl Navigation {
     fn prepare(&mut self, cmd: Command) -> Result<String, String> {
         let target = self.target.ok_or("Press T to select a floor")?;
         self.admission(target)?;
-        let start = feet(self.state.as_ref().unwrap());
+        let start = feet(self.state().unwrap());
         if matches!(cmd, Command::Execute | Command::Dynamic) {
-            if matches!(cmd, Command::Execute) && self.preview.is_none() {
-                return Err("Press Y to preview first".into());
-            }
-            self.armed = Some(cmd);
+            let run = if matches!(cmd, Command::Execute) {
+                let plan = self.preview.as_ref().ok_or("Press Y to preview first")?;
+                PreviewRun::Fixed {
+                    start: plan.start,
+                    target,
+                    steps: plan.steps.clone(),
+                    allow_water: self.profile().allow_water,
+                }
+            } else {
+                PreviewRun::Dynamic(MoveToRequest {
+                    profile: self.profile(),
+                    ..MoveToRequest::walking(target)
+                })
+            };
+            self.actor
+                .arm_preview(self.actor.control_epoch(), run)
+                .map_err(|e| format!("Rejected: {e:?}"))?;
             return Ok("Armed: waiting for next server tick".into());
         }
         let profile = self.profile();
-        let (steps, partial, description) = match self
-            .planner
-            .plan(&self.fog, start, target, 0, &profile)
-        {
+        let (steps, partial, description) = match self.planner.plan(
+            self.actor.perception_debug().unwrap().fog,
+            start,
+            target,
+            0,
+            &profile,
+        ) {
             PlanResult::Complete {
                 steps, total_cost, ..
             } => (steps, false, format!("Complete cost={total_cost}")),
@@ -268,168 +286,135 @@ impl Navigation {
         Ok("Preview | Enter: fixed | B: dynamic".into())
     }
 
-    pub fn cancel(&mut self, reason: &str) -> Option<BotActionFrame> {
-        self.armed = None;
+    fn cancel(&mut self, reason: &str) -> Option<BotActionFrame> {
         self.preview = None;
         self.message = reason.into();
-        let stop = self.run.take().map(|mut run| {
-            let mut out = BotActionBuilder::new(self.state.as_ref().unwrap().bot_id);
-            run.operation().1.cancel(&mut out);
-            out.build()
-        });
-        self.output.clone_from(&stop);
-        stop
+        let epoch = self.actor.control_epoch();
+        let output = if let Some(id) = self.actor.active_execution() {
+            self.actor
+                .cancel_operation(epoch, id)
+                .expect("current execution")
+        } else if self.actor.preview_armed() {
+            self.actor
+                .abort_control_epoch(epoch)
+                .expect("current epoch")
+        } else {
+            return None;
+        };
+        self.last_result = output.result;
+        self.output.clone_from(&output.control);
+        output.control
     }
 
-    /// Called only on fresh ticks, never on key repeats, socket timeouts or redraws.
-    pub fn observe(
+    pub fn observe_world(
         &mut self,
         state: Box<BotTickState>,
-        grid: &HitGrid,
-        advance: bool,
+        terrain: &LocalChunkGrid<'_>,
+        entities: &[TrackedEntity],
+        retina: &RetinaTable,
+        advancement: Advancement,
     ) -> Option<BotActionFrame> {
-        let pos = feet(&state);
-        let reset = self
-            .state
-            .as_ref()
-            .is_some_and(|old| old.dimension != state.dimension || old.is_alive != state.is_alive);
-        self.visibility.update(&state, grid);
-        self.fog.record_bot_contact(
-            pos.x,
-            pos.y,
-            pos.z,
-            state.on_ground,
-            state.in_water,
-            state.in_lava,
-        );
-        if !advance && let Some(old) = &self.state {
-            self.paused_ticks += state.server_tick.saturating_sub(old.server_tick);
+        let world = WorldView {
+            terrain,
+            entities,
+            retina,
+            palette: &self.palette,
+        };
+        let out = self.actor.tick_world(state, &world, advancement);
+        self.display_output(out)
+    }
+
+    /// Translate actor events into HUD state, never advance an operation here.
+    pub fn display_output(&mut self, out: RuntimeOutput) -> Option<BotActionFrame> {
+        let pos = feet(self.state()?);
+        if let Some(result) = out.result {
+            self.last_result = Some(result);
         }
-        self.state = Some(state);
-        let state = self.state.as_ref().unwrap();
-        let tick = TickContext::new(state, &self.fog);
-        let now = state.server_tick - self.paused_ticks;
-        if let Some(response) = self
-            .reflex
-            .tick(&tick, now, self.run.as_mut().map(Run::operation))
-        {
-            // Never let the old follower or an armed preview take control after recovery.
-            self.armed = None;
-            self.run = None;
+        if let Some(err) = self.actor.take_preview_error() {
             self.preview = None;
-            if reset
-                || matches!(
-                    response.interrupt,
-                    Some(
-                        InterruptReason::Death
-                            | InterruptReason::Respawned
-                            | InterruptReason::DimensionChanged
-                    )
-                )
-            {
+            self.message = match err {
+                PreviewError::StartChanged => "Start changed: press Y to plan again".into(),
+                PreviewError::Rejected(reason) => format!("Rejected: {reason:?}"),
+            };
+        }
+        if let Some(reason) = out.reflex_started {
+            self.preview = None;
+            if matches!(
+                reason,
+                InterruptReason::Death
+                    | InterruptReason::Respawned
+                    | InterruptReason::DimensionChanged
+            ) {
                 self.target = None;
             }
-            if let Some(reason) = response.interrupt {
-                self.message = format!("Interrupted: {reason:?}");
+            self.message = format!("Interrupted: {reason:?}");
+        }
+        if let Some(report) = out.reflex_report {
+            self.message = format!(
+                "{:?}: {:?} at ({},{},{})",
+                report.reason,
+                report.outcome,
+                report.position.x,
+                report.position.y,
+                report.position.z
+            );
+            if self.history.len() == 8 {
+                self.history.pop_front();
             }
-            if let Some(report) = response.report {
-                self.message = format!(
-                    "{:?}: {:?} at ({},{},{})",
-                    report.reason,
-                    report.outcome,
-                    report.position.x,
-                    report.position.y,
-                    report.position.z
-                );
-                if self.history.len() == 8 {
-                    self.history.pop_front();
+            self.history.push_back(report);
+        }
+        if out.reflex_started.is_none()
+            && out.reflex_report.is_none()
+            && self.actor.active_reflex().is_none()
+        {
+            if out.result.is_some() || self.actor.active_execution().is_some() {
+                let status = out.result.map_or(OperationStatus::Running, |r| r.status);
+                self.message = self.progress_label(pos, status);
+                if out.result.is_some() {
+                    self.preview = None;
                 }
-                self.history.push_back(report);
+            } else if self.preview.as_ref().is_some_and(|p| p.start != pos) {
+                return self.cancel("Start changed: press Y to plan again");
             }
-            self.output = Some(response.controls.clone());
-            return Some(response.controls);
         }
-        if !state.is_alive || self.reflex.blocks_navigation() {
-            return None;
+        if out.control.is_some() {
+            self.output.clone_from(&out.control);
         }
-        if self.run.is_none() && self.preview.as_ref().is_some_and(|p| p.start != pos) {
-            return self.cancel("Start changed: press Y to plan again");
-        }
-        if !advance {
-            return None;
-        }
-        let ctx = OperationContext {
-            tick,
-            visibility: &self.visibility,
-        };
-        if let Some(mode) = self.armed.take() {
-            if let Err(err) = self.admission(self.target.unwrap()) {
-                return self.cancel(&err);
-            }
-            self.paused_ticks = 0;
-            let profile = self.profile();
-            let run = if matches!(mode, Command::Dynamic) {
-                let request = MoveToRequest {
-                    profile,
-                    ..MoveToRequest::walking(self.target.unwrap())
-                };
-                MoveTo::start(request, &ctx).map(|m| Run::Dynamic(Box::new(m)))
-            } else {
-                let preview = self.preview.as_ref().unwrap();
-                PathFollower::new(pos, preview.steps.clone(), &profile)
-                    .map(|f| Run::Fixed(Box::new(f)))
+        out.control
+    }
+
+    fn progress_label(&self, pos: BlockPos, status: OperationStatus) -> String {
+        if let Some(p) = self.actor.movement_progress() {
+            let label = match status {
+                OperationStatus::Running => format!("{:?}", p.phase),
+                OperationStatus::Completed => "Arrived".into(),
+                OperationStatus::Failed(reason) => failure_label(reason),
+                other => format!("{other:?}"),
             };
-            match run {
-                Ok(run) => self.run = Some(run),
-                Err(err) => return self.cancel(&format!("Rejected: {err:?}")),
+            let mut message = format!(
+                "Dynamic {label} | replans={} | {}t left | segments+{}",
+                p.replans, p.remaining_ticks, p.continuations
+            );
+            if p.partial && status == OperationStatus::Running {
+                message += " PARTIAL";
+            }
+            if let Some(reason) = p.last_failure {
+                message += &format!(" | last {}", failure_label(reason));
+            }
+            message
+        } else {
+            match status {
+                OperationStatus::Running => "Fixed".into(),
+                OperationStatus::Completed if self.preview.as_ref().is_some_and(|p| p.partial) => {
+                    "Partial path ended; goal not confirmed".into()
+                }
+                OperationStatus::Completed if Some(pos) == self.target => "Arrived".into(),
+                OperationStatus::Completed => "Path ended away from goal".into(),
+                OperationStatus::Failed(reason) => {
+                    format!("Fixed stopped: {}", failure_label(reason))
+                }
+                other => format!("{other:?}"),
             }
         }
-        let mut out = BotActionBuilder::new(state.bot_id);
-        let status = match self.run.as_mut()? {
-            Run::Fixed(f) => {
-                let status = f.tick(&ctx, &mut out);
-                self.message = match status {
-                    OperationStatus::Running => "Fixed".into(),
-                    OperationStatus::Completed if self.preview.as_ref().unwrap().partial => {
-                        "Partial path ended; goal not confirmed".into()
-                    }
-                    OperationStatus::Completed if Some(pos) == self.target => "Arrived".into(),
-                    OperationStatus::Completed => "Path ended away from goal".into(),
-                    OperationStatus::Failed(reason) => {
-                        format!("Fixed stopped: {}", failure_label(reason))
-                    }
-                    other => format!("{other:?}"),
-                };
-                status
-            }
-            Run::Dynamic(m) => {
-                let status = m.tick_at(state.server_tick - self.paused_ticks, &ctx, &mut out);
-                let p = m.progress();
-                let label = match status {
-                    OperationStatus::Running => format!("{:?}", p.phase),
-                    OperationStatus::Completed => "Arrived".into(),
-                    OperationStatus::Failed(reason) => failure_label(reason),
-                    other => format!("{other:?}"),
-                };
-                self.message = format!(
-                    "Dynamic {label} | replans={} | {}t left | segments+{}",
-                    p.replans, p.remaining_ticks, p.continuations
-                );
-                if p.partial && status == OperationStatus::Running {
-                    self.message.push_str(" PARTIAL");
-                }
-                if let Some(reason) = p.last_failure {
-                    self.message += &format!(" | last {}", failure_label(reason));
-                }
-                status
-            }
-        };
-        if status != OperationStatus::Running {
-            self.run = None;
-            self.preview = None;
-        }
-        let frame = out.build();
-        self.output = Some(frame.clone());
-        Some(frame)
     }
 }

@@ -1,6 +1,6 @@
 # Manual navigation check
 
-This live debug mode compares fixed-path validation (1.4) with dynamic `MoveTo` (1.5). Both use only personal fog. No LLM is required. The offline `--demo` remains a free camera.
+The live preview runs fixed paths and dynamic `MoveTo` through the Stage 2 Bot Actor. Both use only personal fog. No LLM is required. The offline `--demo` remains a free camera. Non-interactive live captures do not send movement or reflex controls.
 
 From `litmus-engine`, set `LITMUS_AUTH_TOKEN` in the environment and use a running SHM-enabled server. Replace the socket path and bot name. Use an interactive terminal (120 columns × 36 rows for the full view).
 
@@ -16,6 +16,10 @@ cargo run --release --example vision_preview -- --socket /path/to/litmus.sock --
 6. **Backspace** stops either mode; movement or look controls take over manually. **P** pauses/resumes the server and **]** requests a single step (Carpet; affects everyone on that server). Resume before quitting with **Q**.
 
 **H** toggles water traversal when idle and discards the old preview. It defaults to **on** only in this tool. Select a visible, standable destination on the other bank. Look around to observe the crossing, then compare **Y** with water on and off. Water steps use `~`; enabling water does not permit swimming through unknown terrain. Test the route with **Enter** or **B**.
+
+## Checking the Bot Actor
+
+Watch `Epoch` and `Run #` on the controls row. `Armed` means the actor has not yet accepted an execution. Pause, arm **B**, then step once: a valid target should produce a run ID. **Backspace** should cancel immediately even while frozen. The epoch advances, the HUD shows the cancelled ID, and the next run gets a new ID. A manual camera turn should also stop the old movement without waiting for a tick. After an interruption, the last execution should remain interrupted even if the reflex later recovers. Resume the server before exiting.
 
 ## Execution notes (1.4–1.5)
 

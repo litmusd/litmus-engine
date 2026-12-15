@@ -6,9 +6,7 @@ use std::io::{self, Write};
 use crossterm::{cursor::MoveTo, queue, terminal};
 use litmus_engine::action::TickContext;
 use litmus_engine::nav::{BlockPos, PathStep};
-use litmus_engine::vision::{
-    CameraBasis, DEFAULT_FOV_X_DEG, DEFAULT_FOV_Y_DEG, HitGrid, NavCell, VisibleEntity,
-};
+use litmus_engine::vision::{CameraBasis, DEFAULT_FOV_X_DEG, DEFAULT_FOV_Y_DEG, HitGrid, NavCell};
 
 use super::navigation::{Navigation, feet};
 
@@ -65,12 +63,12 @@ fn project(
 }
 
 fn map_cell(nav: &Navigation, p: BlockPos) -> char {
-    let cells = [-1, 0, 1].map(|dy| nav.fog.get(p.x, p.y + dy, p.z));
+    let cells = [-1, 0, 1].map(|dy| nav.fog().get(p.x, p.y + dy, p.z));
     if cells.contains(&NavCell::Hazard) {
         '!'
     } else if cells.contains(&NavCell::Water) {
         '~'
-    } else if nav.fog.is_standable(p.x, p.y, p.z) {
+    } else if nav.fog().is_standable(p.x, p.y, p.z) {
         '.'
     } else if cells[1..].iter().any(|c| c.blocks_movement()) {
         '#'
@@ -111,15 +109,16 @@ impl Display {
     pub fn draw(
         &self,
         nav: &Navigation,
-        grid: &HitGrid,
-        entities: &[VisibleEntity],
         max_dist: f32,
         ascii: bool,
         frozen: bool,
     ) -> io::Result<()> {
-        let Some(state) = nav.state.as_ref() else {
+        let Some(obs) = nav.actor.observation() else {
             return Ok(());
         };
+        let state = obs.state;
+        let grid = nav.actor.perception_debug().unwrap().hits;
+        let entities = obs.visible_entities;
         let (w, h) = terminal::size().unwrap_or((120, 36));
         let mut out = io::BufWriter::new(io::stdout().lock());
         let mut line = |row: u16, text: &str| -> io::Result<()> {
@@ -192,7 +191,29 @@ impl Display {
             }
         }
         line(3, &progress)?;
-        let mut control = format!("Feet {}", coords(feet(state)));
+        let run = if let Some(id) = obs.active_execution {
+            format!("Run #{}", id.sequence())
+        } else if nav.actor.preview_armed() {
+            "Armed".into()
+        } else if let Some(last) = nav.last_result {
+            format!(
+                "Last #{} {}",
+                last.execution_id.sequence(),
+                match last.status {
+                    litmus_engine::operation::OperationStatus::Completed => "completed",
+                    litmus_engine::operation::OperationStatus::Cancelled => "cancelled",
+                    litmus_engine::operation::OperationStatus::Interrupted(_) => "interrupted",
+                    _ => "failed",
+                }
+            )
+        } else {
+            "Idle".into()
+        };
+        let mut control = format!(
+            "Epoch {} | {run} | Feet {}",
+            obs.control_epoch.generation(),
+            coords(feet(state))
+        );
         if let Some(f) = &nav.output {
             control += &format!(
                 " | Last nav: fwd={:.2} strafe={:.2} jump={} sprint={}",
@@ -203,9 +224,10 @@ impl Display {
             }
         }
         line(4, &control)?;
-        let reflex = match nav.reflex.active() {
+        let reflex = match obs.active_reflex {
             Some(reason) => format!("{reason:?}"),
-            None if nav.reflex.blocks_navigation() => "Timed out: manual control".into(),
+            None if !state.is_alive => "Dead".into(),
+            None if obs.navigation_blocked => "Timed out: manual control".into(),
             None => "Idle".into(),
         };
         let mut safety = format!(
@@ -247,7 +269,7 @@ impl Display {
             write!(out, "\x1b[0m")?;
         }
         let basis = CameraBasis::from_mc_degrees(state.yaw, state.pitch);
-        let eye = TickContext::new(state, &nav.fog).eye_pos();
+        let eye = TickContext::new(state, nav.fog()).eye_pos();
         let mut mark = |(x, y): (usize, usize), glyph, color: u8| -> io::Result<()> {
             if (left..left + cols).contains(&x) && (top..top + rows).contains(&y) {
                 queue!(
@@ -307,12 +329,26 @@ mod tests {
 
     #[test]
     fn north_up_map_distinguishes_known_and_unknown_terrain() {
-        let mut nav = Navigation::default();
+        let mut nav = Navigation::new(7, 64.0);
         let center = BlockPos::new(0, 64, 0);
-        nav.fog.record_bot_contact(0, 64, -1, true, false, false);
-        nav.fog.set(1, 64, 0, NavCell::Solid);
-        nav.fog.set(-1, 63, 0, NavCell::Water);
-        nav.fog.set(0, 63, 1, NavCell::Hazard);
+        nav.actor.tick(litmus_engine::runtime::Observation {
+            state: Box::new(crate::v1::BotTickState {
+                bot_id: 7,
+                is_alive: true,
+                y: 64.0,
+                ..Default::default()
+            }),
+            advancement: litmus_engine::runtime::Advancement::Realtime,
+            hits: &HitGrid::new(1, 1),
+            cells: &[
+                (center.offset(0, -1, -1), NavCell::Solid),
+                (center.offset(0, 0, -1), NavCell::Passable),
+                (center.offset(0, 1, -1), NavCell::Passable),
+                (center.offset(1, 0, 0), NavCell::Solid),
+                (center.offset(-1, -1, 0), NavCell::Water),
+                (center.offset(0, -1, 1), NavCell::Hazard),
+            ],
+        });
         nav.target = Some(center.offset(0, 0, -2));
         let rows = map(&nav, center);
         assert_eq!(rows[7].as_bytes()[8], b'T');

@@ -1,6 +1,6 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume at Stage 2.5: previewer migration.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control, 2.3 integrated reflexes and 2.4 added personal perception. The runnable integration is still `vision_preview`, not the engine binary. No Go backend exists yet.
+**Resume at Stage 2.6: basic operations.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 added the synchronous `BotActor` in `src/runtime/`; 2.2 added operation lifecycle control, 2.3 integrated reflexes, 2.4 added personal perception and 2.5 migrated the live `vision_preview` to the actor. The engine binary remains a placeholder. No Go backend exists yet.
 
 ### Runtime execution note
 
@@ -8,8 +8,9 @@
 - Supply a `WorldView` for the bot's current dimension and position. Share the immutable retina and palette; actors retain only their own camera buffers and knowledge. `observation()` exposes state and visible entities with source ticks. `perception_debug()` borrows hits, fog and visibility. Missing inventory is unknown; only a matching nonzero hash carries a snapshot forward.
 - Capture `control_epoch()` when requesting a decision. `start_operation(epoch, request)` returns a bot-scoped execution ID. Normal ticks, completion and failure preserve the epoch. Cancellation, `abort_control_epoch(epoch)`, reset and new reflex incidents invalidate old decisions. Epoch abort never overrides active recovery. Privileged reset clears perception, pending signals, reflexes and clock, not the execution counter. Tokens are scoped to the actor lifetime; session replacement is a Stage 3 concern.
 - `RuntimeOutput` separates terminal `result` from `reflex_started` and `reflex_report`. A recovery may be preempted by a new incident in one frame. Interrupted operations never resume. Check `navigation_blocked()` even if `active_reflex()` is empty after timeout.
-- 2.4 verification: 105 tests passed including 22 runtime unit tests and two offline actor scans (`cargo test --locked --test vision_entity actor_perception`). Doc tests, Clippy, release preview build and offline ASCII smoke passed. Live Minecraft movement, water physics and recovery timing remain unverified here.
-- Next: propose 2.5 before coding. The live preview still scans and executes independently. Preserve manual controls, fixed-path debugging and pause/step behavior while migrating it to the actor.
+- The live preview forwards ordered events and world observations to one actor. `arm_preview` defers fixed or dynamic admission until the next advancing observation after reflex arbitration. An armed request has no execution ID. The adapter owns manual controls, selection, debug planning, HUD and IPC. Offline `--demo` is a separate free camera.
+- 2.5 verification: 108 tests passed including 24 runtime and 19 preview tests. The offline slab test exercised both execution modes and manual takeover. Doc tests, Clippy, release preview build and ASCII/ANSI smoke passed. Live Minecraft movement, water physics and recovery timing remain unverified here.
+- Next: check for live feedback and propose 2.6 (look, scan and wait) before coding.
 
 ## Start here in a new harness
 
@@ -20,7 +21,7 @@
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.5 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
+> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.6 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
 
 ## What we're building and why
 
@@ -77,7 +78,7 @@ cargo run --release --example vision_preview -- --socket /path/to/litmus.sock --
 | 1.3–1.4 | `src/operation/path_follower.rs`, `src/nav/rules.rs`, `src/nav/astar.rs` | Executes supplied walk, step-up, drop, climb and optionally swim steps. Checks active + next two steps against personal fog. In-flight jumps/drops prioritize a valid landing. `PathInvalidated` includes index, step and reason. Fixed-path completion does not prove goal arrival. No door, parkour or terrain-edit execution in this follower even though lower primitives exist. |
 | 1.5 | `src/operation/move_to.rs` | `MoveTo::start` admits a visible walking goal. Losing sight afterward is allowed. `tick`/`tick_at` runs local A*, follows, replans or continues partial segments; verifies arrival. Defaults: 4,000 expansions/search, three recovery replans, 100 ticks without step progress, 600 overall. Stuck recovery can avoid the failed first step without editing fog. Productive partial continuation does not spend retries. |
 | 1.6 | `src/reflex/`, `src/action/locomotion.rs` | Per-bot emergency arbitration. Process event batches and health/hurt-state changes; prioritize death/lifecycle reset, lava, low air, then damage. Damage stops the operation. At ≤80 air in water, rise until out or ≥120 air. Lava escape seeks a known adjacent bank or rises. Recovery capped at 60 simulated ticks; after timeout manual control remains available, navigation blocked until clear. Structured reports include operation kind, reason, position, ticks and outcome. Interrupted routes never auto-resume. |
-| Integration today | `examples/vision_preview.rs`, `examples/vision_preview/navigation.rs`, `examples/vision_preview/overlay.rs`, `examples/vision_preview/tests.rs` | **Read `live_loop` and `Navigation::observe` first.** The example currently owns much of the orchestration: input, perception updates, pause clock, admission, operation/reflex priority, recent reports and HUD. It is the integration reference, not the production actor. |
+| Integration today | `examples/vision_preview.rs`, `examples/vision_preview/navigation.rs`, `examples/vision_preview/overlay.rs`, `examples/vision_preview/tests.rs` | **Read `live_loop`, `Navigation::observe_world` and `BotActor::advance` first.** The example translates hotkeys and pause/step acknowledgements, renders actor observations and sends controls only in interactive mode. |
 
 Important defaults: `PathFollower::walking_profile` and `MoveToRequest::walking` forbid unknown traversal and default to **water off**. The **previewer** opts into water by default. `MoveProfile::direct` has more permissive planner defaults; don't substitute it for the operation profile. Only observed changes can invalidate terrain. Sparse rays can leave `?` gaps even on flat ground; consider deliberate camera inspection later, never hidden-world queries.
 
