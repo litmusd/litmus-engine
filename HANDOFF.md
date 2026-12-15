@@ -1,17 +1,23 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume at Stage 2: the single-bot Rust runtime.** Stage 1.1–1.6 is implemented and tested with synthetic state and an offline scene. Live Minecraft movement, water physics and recovery timing are **not verified**. The current runnable integration is `vision_preview`, not the engine binary. No Go backend exists yet.
+**Resume at Stage 2.2: operation lifecycle.** Stage 2.0 renamed the execution API to `operation` without legacy aliases. Stage 2.1 adds the synchronous `BotActor` in `src/runtime/`. The runnable integration is still `vision_preview`, not the engine binary. No Go backend exists yet.
+
+### Runtime execution note
+
+- `start_operation` admits `MoveTo` against the latest observation. `tick` takes synthetic observations of one living bot in one dimension, updates private fog and current hits, and returns at most one frame and one terminal result. Realtime gaps count as elapsed time; frozen observations cost nothing; a step costs one tick.
+- Six actor tests cover replay, admission, failure, isolation, stale inputs and timing. All 81 pre-existing tests passed before the runtime addition. Live Minecraft movement, water physics and recovery timing remain unverified here.
+- Next: propose 2.2 (execution IDs, control epochs, cancellation and reset) before coding. Reflex integration, camera scanning and preview migration follow separately. Do not drive the synthetic actor with live lifecycle changes yet.
 
 ## Start here in a new harness
 
 1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
 2. **Check local history before starting.** At handoff the last implementation commit is `dc259fc`. The local `master` contains four implementation commits after the local `origin/master` reference (`af6d37e`): `e20d005`, `ae8441b`, `80731f5`, `dc259fc`, then this document. A new clone of the remote may lack these changes. If moving machines, transfer the local branch/history as well as the workspace instructions and schema checkout. Nothing was pushed as part of this handoff.
 3. From `litmus-engine`, run `git status --short --branch`, `git log -6 --oneline`, and `git merge-base --is-ancestor dc259fc HEAD` (expect exit 0). Inspect staged and unstaged changes in each repo you touch. Don't reset or overwrite existing work.
-4. Ask whether the user has live Stage 1 feedback. Otherwise inspect the tick loop and propose the Stage 2 slice below before coding. The high-level architecture is agreed; detailed Stage 2 interfaces have not been approved.
+4. Check for live feedback and inspect the current actor and tests before proposing the next substage. The Stage 2 outline below is the original roadmap, not approval for all remaining work.
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Verify the checkout includes dc259fc. Resume Litmus L3 at Stage 2. Inspect the current preview integration and operation/reflex APIs, then propose the smallest testable single-bot runtime design with acceptance cases. Wait for my approval before implementing it. Keep transport out of the Bot Actor, preserve the manual previewer, and leave clustering and Go for later.
+> Read the workspace AGENTS.md and litmus-engine/HANDOFF.md. Inspect the current Bot Actor and propose Stage 2.2 with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
 
 ## What we're building and why
 
@@ -74,7 +80,7 @@ Important defaults: `PathFollower::walking_profile` and `MoveToRequest::walking`
 
 ## Remaining L3 plan, in order
 
-### Stage 2 — Bot Runtime (next)
+### Stage 2 — Bot Runtime (original roadmap)
 
 **First slice to propose:** extract one synchronous, deterministic bot state machine into `src/runtime/` and drive it from synthetic ticks plus a thin previewer adapter. No threads, sockets or Go required for the first test. Keep the HUD, hotkeys, debug previews and manual input in the example; avoid maintaining a second independent control loop. Exact Rust types and file names below are proposals.
 
