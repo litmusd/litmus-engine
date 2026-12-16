@@ -9,6 +9,8 @@ use crate::vision::HitGrid;
 use ActorCommand::*;
 use Advancement::*;
 
+mod dispatch;
+
 fn slot() -> ActorSlot {
     let mut ids = IdentityIssuer::default();
     let session = ids.session().unwrap();
@@ -185,6 +187,71 @@ fn foreign_inputs_cannot_mutate_replacement_or_queue_damage() {
     let result = advance(&mut slot, 103).result.unwrap();
     assert_eq!(result.execution_id, active.execution());
     assert_eq!(result.status, OperationStatus::Completed);
+}
+
+#[test]
+fn direct_and_routed_transitions_match_field_for_field() {
+    let mut slot = slot();
+    let key = slot.key();
+    let mut direct = BotActor::new(key.bot());
+    let hits = HitGrid::new(1, 1);
+    let compare =
+        |slot: &ActorSlot, direct: &BotActor, out: RoutedOutput, expected: RuntimeOutput| {
+            assert_eq!(slot.decision_token().epoch(), direct.control_epoch());
+            assert_eq!(out.actor, key);
+            assert_eq!(
+                out.control
+                    .map(|c| c.validate_for_dispatch(Some(slot)).unwrap()),
+                expected.control
+            );
+            assert_eq!(out.result, expected.result);
+            assert_eq!(out.reflex_started, expected.reflex_started);
+            assert_eq!(out.reflex_report, expected.reflex_report);
+            assert_eq!(out.scan_summary, expected.scan_summary);
+        };
+    for (tick, mode) in [
+        (1, Realtime),
+        (30, Frozen),
+        (40, Step),
+        (42, Realtime),
+        (43, Realtime),
+    ] {
+        if tick == 42 {
+            let batch = damage(key, 41);
+            direct.ingest_events(&batch.payload);
+            slot.ingest_events(batch).unwrap();
+        }
+        let state = input(key, tick, mode).payload.state;
+        let expected = direct.tick(Observation {
+            state,
+            advancement: mode,
+            hits: &hits,
+            cells: &[],
+        });
+        let out = slot.synthetic(input(key, tick, mode), &hits, &[]).unwrap();
+        compare(&slot, &direct, out, expected);
+        if tick == 1 || tick == 43 {
+            let id = start(&mut slot, wait());
+            let raw = direct
+                .start_operation(direct.control_epoch(), wait())
+                .unwrap();
+            assert_eq!(id.execution(), raw);
+            if tick == 43 {
+                let CommandReply::Output(out) =
+                    slot.command(Cancel(slot.decision_token(), id)).unwrap()
+                else {
+                    panic!()
+                };
+                let expected = direct
+                    .cancel_operation(direct.control_epoch(), raw)
+                    .unwrap();
+                compare(&slot, &direct, out, expected);
+            }
+        }
+    }
+    let out = slot.reset(key).unwrap();
+    let expected = direct.reset();
+    compare(&slot, &direct, out, expected);
 }
 
 #[test]

@@ -1,12 +1,12 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume at [Stage 3.1 — Engine Runtime Foundation](docs/stage_3_plan.md).** As of 2026-12-16, Stages 1 and 2 are implemented and verified offline. The [live checklist](examples/vision_preview/README.md#verification) is still pending. The runnable integration is `vision_preview`; the engine binary remains a placeholder. No worker pool, production gateway or Go backend exists yet.
+**Next design review: [Stage 3.2 — Supervisor](docs/stage_3_plan.md).** As of 2026-12-16, Stages 1, 2 and the synchronous 3.1 foundation are implemented and verified offline. The [live checklist](examples/vision_preview/README.md#verification) is still pending. The runnable integration is `vision_preview`; the engine binary remains a placeholder. No worker pool, production gateway or Go backend exists yet.
 
 | Status | Where to start |
 | --- | --- |
 | Shipped in the checkout | Stage 1 perception, navigation and reflexes; Stage 2 single-bot runtime, manual preview and offline verification. See [implementation map](#what-is-implemented). |
 | Evidence | [120 tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md). These are serial offline results, not a concurrent or live capacity test. |
-| Next decision | Review the [3.1 scope and acceptance cases](docs/stage_3_plan.md#31-first-slice) before coding. The ten-substage roadmap is a proposal, not blanket approval. |
+| Next decision | Review [3.1 evidence (132 tests)](docs/stage_3_plan.md#31-first-slice) and propose 3.2 only. The remaining roadmap is not approved. |
 
 ### Runtime execution note
 
@@ -22,11 +22,11 @@
 1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
 2. Check the checkout rather than assuming a particular branch or remote state. Reference points: `dc259fc` (Stage 1 integration), `91686d8` (shallow-water fix), `6c1639b` (Stage 2.6), `cfdda6e` (offline baseline), `494416c` (extended benchmark).
 3. From `litmus-engine`, run `git status --short --branch`, `git log -6 --oneline`, and `git merge-base --is-ancestor 494416c HEAD` (expect exit 0 on this history). If history differs, verify the runtime and benchmark sources before proceeding. Inspect staged and unstaged changes in each repo you touch. Don't reset or overwrite existing work.
-4. Check for live feedback. Read the verification record and Stage 3 plan, then inspect the current actor, IPC client and replay tests before proposing 3.1.
+4. Check for live feedback. Inspect the [engine foundation](src/engine/mod.rs), actor and routing tests before proposing 3.2.
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md, docs/runtime_verification.md and docs/stage_3_plan.md in the engine repo. Check for live feedback and propose Stage 3.1 only, with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
+> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md, docs/runtime_verification.md and docs/stage_3_plan.md in the engine repo. Check for live feedback and propose Stage 3.2 only, with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
 
 ## What we're building and why
 

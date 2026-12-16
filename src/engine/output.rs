@@ -1,5 +1,5 @@
-use super::ActorKey;
-use super::DecisionToken;
+use super::slot::ActorSlot;
+use super::{ActorKey, DecisionToken, RouteError};
 use crate::ipc::proto::v1::BotActionFrame;
 use crate::operation::InterruptReason;
 use crate::reflex::InterruptionReport;
@@ -9,6 +9,36 @@ use crate::runtime::{OperationResult, RuntimeOutput, ScanSummary};
 pub(super) struct PendingControl {
     stamp: DecisionToken,
     frame: BotActionFrame,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DispatchError {
+    MissingAuthority,
+    Route(RouteError),
+    RevokedEpoch,
+}
+
+impl PendingControl {
+    /// Borrow the current owner at dispatch, never a cached decision token.
+    /// Same-epoch controls still require ordered delivery by the future scheduler.
+    pub fn validate_for_dispatch(
+        self,
+        current: Option<&ActorSlot>,
+    ) -> Result<BotActionFrame, DispatchError> {
+        let now = current
+            .ok_or(DispatchError::MissingAuthority)?
+            .decision_token();
+        now.actor()
+            .check(self.stamp.actor())
+            .map_err(DispatchError::Route)?;
+        if now.epoch() != self.stamp.epoch() {
+            return Err(DispatchError::RevokedEpoch);
+        }
+        if self.frame.bot_id != now.actor().bot().0 {
+            return Err(DispatchError::Route(RouteError::PayloadBotMismatch));
+        }
+        Ok(self.frame)
+    }
 }
 
 /// Only the control is revocable. Results and reports retain their original route.
