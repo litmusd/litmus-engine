@@ -1,4 +1,5 @@
 //! Single-writer lifecycle metadata. Actor storage belongs to the assigned owners.
+mod lifecycle;
 mod registry;
 #[cfg(test)]
 mod tests;
@@ -25,7 +26,6 @@ struct Registration {
     worker: WorkerId,
 }
 
-#[allow(dead_code)] // Remaining transitions are wired in the next milestone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lifecycle {
     Creating,

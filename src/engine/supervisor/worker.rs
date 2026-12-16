@@ -8,6 +8,11 @@ pub(super) struct Creation {
     pub accepted: bool,
 }
 
+pub(super) struct ResetReply {
+    pub previous: InputRoute,
+    pub output: super::RoutedOutput,
+}
+
 struct Owned {
     slot: ActorSlot,
     generation: NonZeroU64,
@@ -17,14 +22,24 @@ pub(super) struct Owners {
     workers: Vec<HashMap<BotId, Owned>>,
     #[cfg(test)]
     pub refuse_creation: bool,
+    #[cfg(test)]
+    pub refuse_retire: Option<BotId>,
 }
 
 impl Owners {
+    /// The harness is the downstream sink, never a socket writer.
+    pub fn handoff(&mut self, frame: super::BotActionFrame) -> super::lifecycle::Stop {
+        debug_assert!(frame.has_movement && frame.forward == 0.0 && frame.strafe == 0.0);
+        super::lifecycle::Stop::HandedOff
+    }
+
     pub fn new(config: &EngineConfig) -> Self {
         Self {
             workers: (0..config.worker_count()).map(|_| HashMap::new()).collect(),
             #[cfg(test)]
             refuse_creation: false,
+            #[cfg(test)]
+            refuse_retire: None,
         }
     }
 
@@ -75,6 +90,34 @@ impl Owners {
 
     pub fn slot_mut(&mut self, target: Registration) -> Result<&mut ActorSlot, Error> {
         Ok(&mut self.owned(target)?.slot)
+    }
+
+    pub fn reset(&mut self, previous: InputRoute) -> Result<ResetReply, Error> {
+        let owned = self.owned(previous.registration)?;
+        if previous.generation != owned.generation {
+            return Err(Error::StaleInput);
+        }
+        let next = previous
+            .generation
+            .checked_add(1)
+            .ok_or(Error::IdentityExhausted)?;
+        let output = owned
+            .slot
+            .reset(previous.registration.key)
+            .map_err(Error::Route)?;
+        owned.generation = next;
+        Ok(ResetReply { previous, output })
+    }
+
+    pub fn retire(&mut self, route: InputRoute) -> Result<InputRoute, Error> {
+        self.input(route)?;
+        let bot = route.registration.key.bot();
+        #[cfg(test)]
+        if self.refuse_retire == Some(bot) {
+            return Err(Error::OwnerFailure);
+        }
+        self.workers[route.registration.worker.0].remove(&bot);
+        Ok(route)
     }
 
     pub fn input(&mut self, route: InputRoute) -> Result<&mut ActorSlot, Error> {

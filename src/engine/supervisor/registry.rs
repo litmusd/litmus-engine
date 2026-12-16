@@ -82,6 +82,26 @@ impl Registry {
         Ok(())
     }
 
+    pub fn acknowledge_reset(
+        &mut self,
+        previous: super::InputRoute,
+        to: Lifecycle,
+    ) -> Result<(), Error> {
+        let key = previous.registration.key;
+        let record = self.records.get_mut(&key.bot()).ok_or(Error::UnknownBot)?;
+        if record.input_route() != previous
+            || matches!(record.state, Lifecycle::Creating | Lifecycle::Removing)
+        {
+            return Err(Error::StaleReply);
+        }
+        record.generation = previous
+            .generation
+            .checked_add(1)
+            .ok_or(Error::IdentityExhausted)?;
+        record.state = to;
+        Ok(())
+    }
+
     pub fn release(&mut self, key: ActorKey, expected: Lifecycle) -> Result<(), Error> {
         let record = self.checked(key)?;
         if record.state != expected

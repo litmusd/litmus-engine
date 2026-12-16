@@ -1,7 +1,125 @@
 use super::*;
 use crate::engine::tests::{damage, input, wait};
+use crate::operation::{InterruptReason, OperationStatus};
 use crate::runtime::Advancement::Realtime;
 use crate::vision::HitGrid;
+use lifecycle::Stop;
+
+fn running(
+    s: &mut Supervisor,
+    owners: &mut Owners,
+    bot: u32,
+) -> (InputRoute, crate::engine::ExecutionRef) {
+    let reg = s.register(owners, BotId(bot)).unwrap();
+    let route = s.route(reg.key, true).unwrap();
+    tick(s, owners, route, 1).unwrap();
+    let token = s.decision(owners, reg.key).unwrap();
+    let CommandReply::Started(id) = s
+        .command(owners, ActorCommand::Start(token, wait()))
+        .unwrap()
+    else {
+        panic!()
+    };
+    (route, id)
+}
+
+#[test]
+fn suspension_and_reset_reject_old_inputs_and_replies() {
+    let (mut s, mut owners) = setup(1);
+    let (old, id) = running(&mut s, &mut owners, 7);
+    let key = id.actor();
+    let first = s.suspend(&mut owners, key).unwrap().unwrap();
+    assert_eq!(first.stop, Stop::HandedOff);
+    assert_eq!(first.output.result.unwrap().execution_id, id.execution());
+    assert!(s.suspend(&mut owners, key).unwrap().is_none());
+    assert_eq!(tick(&mut s, &mut owners, old, 2), Err(Error::Suspended));
+    assert!(s.reset(&mut owners, key).unwrap().output.result.is_none());
+    assert_eq!(s.decision(&owners, key), Err(Error::Suspended));
+    s.resume(key).unwrap();
+    assert_eq!(s.resume(key), Err(Error::InvalidTransition));
+    assert_eq!(
+        s.registry.acknowledge_reset(old, Lifecycle::Suspended),
+        Err(Error::StaleReply)
+    );
+    assert_eq!(tick(&mut s, &mut owners, old, 500), Err(Error::StaleInput));
+    assert_eq!(
+        s.events(&mut owners, old, damage(key, 1).payload),
+        Err(Error::StaleInput)
+    );
+    assert!(matches!(owners.input(old), Err(Error::StaleInput)));
+    assert_eq!(s.decision(&owners, key), Err(Error::AwaitingObservation));
+    let route = s.route(key, true).unwrap();
+    assert_eq!(route.registration, old.registration);
+    assert!(
+        tick(&mut s, &mut owners, route, 1)
+            .unwrap()
+            .reflex_started
+            .is_none()
+    );
+    let token = s.decision(&owners, key).unwrap();
+    let CommandReply::Started(next) = s
+        .command(&mut owners, ActorCommand::Start(token, wait()))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(next.execution().sequence(), 2);
+    assert_eq!(
+        s.reset(&mut owners, key)
+            .unwrap()
+            .output
+            .result
+            .unwrap()
+            .execution_id,
+        next.execution()
+    );
+    assert_eq!(tick(&mut s, &mut owners, route, 2), Err(Error::StaleInput));
+}
+
+#[test]
+fn failed_retirement_keeps_reservation_and_never_repeats_finalization() {
+    let (mut s, mut owners) = setup(2);
+    let (route, id) = running(&mut s, &mut owners, 7);
+    let key = id.actor();
+    let old = tick(&mut s, &mut owners, route, 2)
+        .unwrap()
+        .control
+        .unwrap();
+    owners.refuse_retire = Some(key.bot());
+    let removal = s.remove(&mut owners, key).unwrap();
+    assert_eq!(removal.retired, Err(Error::OwnerFailure));
+    let out = removal.final_output.unwrap();
+    assert_eq!(out.stop, Stop::HandedOff);
+    assert_eq!(
+        out.output.result.unwrap().status,
+        OperationStatus::Interrupted(InterruptReason::ControllerStop)
+    );
+    assert_eq!(
+        s.register(&mut owners, key.bot()),
+        Err(Error::AlreadyRegistered)
+    );
+    assert_eq!(s.decision(&owners, key), Err(Error::TransitionInProgress));
+    owners.refuse_retire = None;
+    let retry = s.remove(&mut owners, key).unwrap();
+    assert!(retry.retired.is_ok() && retry.final_output.is_none());
+    assert!(matches!(s.remove(&mut owners, key), Err(Error::UnknownBot)));
+    let (_, fresh) = running(&mut s, &mut owners, 7);
+    assert_ne!(fresh.actor(), key);
+    assert_eq!(fresh.execution(), id.execution());
+    let stale = Error::Route(RouteError::ObsoleteActorLifetime);
+    assert_eq!(s.dispatch(&owners, old).unwrap_err(), stale);
+    assert_eq!(tick(&mut s, &mut owners, route, 500).unwrap_err(), stale);
+    assert_eq!(s.remove(&mut owners, key).unwrap_err(), stale);
+    let current = s.route(fresh.actor(), true).unwrap();
+    assert_eq!(
+        tick(&mut s, &mut owners, current, 4)
+            .unwrap()
+            .result
+            .unwrap()
+            .status,
+        OperationStatus::Completed
+    );
+}
 
 fn setup(n: usize) -> (Supervisor, Owners) {
     let config = EngineConfig::new(n, 8, 8).unwrap();
