@@ -1,12 +1,12 @@
 # Litmus bot behavior — engineering handoff
 
-**Next design review: [Stage 3.3 — Worker pool](docs/stage_3_plan.md).** As of 2026-12-16, Stages 1, 2, 3.1 and the synchronous 3.2 supervisor are implemented and verified offline. The [live checklist](examples/vision_preview/README.md#verification) is still pending. The runnable integration is `vision_preview`; the engine binary remains a placeholder. No threaded worker pool, production gateway or Go backend exists yet.
+**Next design review: [Stage 3.1 — Worker pool & thin bot manager](docs/stage_3_plan.md).** As of 2026-12-16, Stages 1 and 2 are implemented and verified offline. The earlier synchronous 3.1–3.2 prototype in `src/engine/` is superseded and will be replaced by the simplified Worker Pool + Thin Bot Manager design. The [live checklist](examples/vision_preview/README.md#verification) is still pending. The runnable integration is `vision_preview`; the engine binary remains a placeholder. No threaded worker pool, production gateway or Go backend exists yet.
 
 | Status | Where to start |
 | --- | --- |
 | Shipped in the checkout | Stage 1 perception, navigation and reflexes; Stage 2 single-bot runtime, manual preview and offline verification. See [implementation map](#what-is-implemented). |
 | Evidence | [120 tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md). These are serial offline results, not a concurrent or live capacity test. |
-| Next decision | Review [3.2 evidence (141 tests)](docs/stage_3_plan.md#32-execution-note) and propose 3.3 only. The remaining roadmap is not approved. |
+| Next decision | Review the revised [Stage 3 plan](docs/stage_3_plan.md) and implement Stage 3.1 (replacing the superseded synchronous `src/engine/` prototype). |
 
 ### Runtime execution note
 
@@ -22,11 +22,11 @@
 1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
 2. Check the checkout rather than assuming a particular branch or remote state. Reference points: `dc259fc` (Stage 1 integration), `91686d8` (shallow-water fix), `6c1639b` (Stage 2.6), `cfdda6e` (offline baseline), `494416c` (extended benchmark).
 3. From `litmus-engine`, run `git status --short --branch`, `git log -6 --oneline`, and `git merge-base --is-ancestor 494416c HEAD` (expect exit 0 on this history). If history differs, verify the runtime and benchmark sources before proceeding. Inspect staged and unstaged changes in each repo you touch. Don't reset or overwrite existing work.
-4. Check for live feedback. Inspect the [supervisor](src/engine/supervisor/mod.rs), [logical owners](src/engine/supervisor/worker.rs), actor and replay tests before proposing 3.3. Replace direct slot borrows with worker-local execution; never share mutable actors.
+4. Check for live feedback. Read the revised [Stage 3 plan](docs/stage_3_plan.md), [BotActor](src/runtime/actor.rs) and replay tests before implementing Stage 3.1. Replace the superseded synchronous `src/engine/` prototype with a thin `BotManager` and dedicated `std::thread` worker pool; never share mutable actors.
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md, docs/runtime_verification.md and docs/stage_3_plan.md in the engine repo. Check for live feedback and propose Stage 3.3 only, with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
+> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md, docs/runtime_verification.md and docs/stage_3_plan.md in the engine repo. Check for live feedback and propose the concrete Stage 3.1 design (thin BotManager + std::thread WorkerPool replacing the current src/engine/), with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
 
 ## What we're building and why
 
@@ -95,8 +95,8 @@ Important defaults: `PathFollower::walking_profile` and `MoveToRequest::walking`
 
 ### Stage 3 — Engine Runtime and infrastructure
 
-- Follow the [Stage 3 plan](docs/stage_3_plan.md): 3.1–3.4 concurrent runtime, 3.5–3.7 live engine, 3.8–3.10 recovery, diagnostics and verification. Start with dedicated standard Rust CPU threads, a fixed pool, static assignment and bounded channels. Keep one writer per bot; coalesce replaceable observations, never silently lose critical events or terminal results. Gateway I/O is a separate decision at 3.6; no Tokio dependency is approved.
-- **Supervisor:** bot registry, creation/removal, session invalidation, suspend/reset, shutdown and resynchronization. **Server Gateway:** auth, UDS reads/writes, request sequencing, subscriptions, reconnection. The current `LitmusClient` is blocking; ensure reads cannot starve outgoing stops. **World Mirror:** shared terrain mapping and palette/entity data, with validated SHM generations and efficient read-only local views. No per-ray actor messages. The **Controller Gateway** connects external commands to bot mailboxes (Stage 4).
+- Follow the revised [Stage 3 plan](docs/stage_3_plan.md): 3.1 worker pool & thin bot manager, 3.2 shared world mirror, 3.3 server gateway & engine binary, 3.4 verification & diagnostics. Use a fixed pool of dedicated `std::thread` workers (each exclusively owning its assigned `BotActor`s with a `Mutex + Condvar` coalescing inbox) and a thin `BotManager` for bot CRUD, static least-loaded pool assignment, routing, and clean shutdown. Validate invariants once at the real boundary; do not layer redundant checks or distributed-node state machines inside a single process. No Tokio dependency is approved.
+- **BotManager:** thin bot registry (`BotId -> worker_idx`), add/remove/reset CRUD, least-loaded static assignment, session rotation/clear on disconnect, and worker shutdown joins. **Server Gateway:** split blocking UDS reader/writer threads on a cloned socket so reads cannot starve outgoing stops; auth, request correlation, subscriptions, and reconnection. **World Mirror:** shared terrain mapping and palette/entity data, with validated SHM generations and read-only local `WorldView` borrows per tick. No per-ray actor messages. The **Controller Gateway** connects external commands to bots (Stage 4).
 - **Explicit user decision: connection loss is infrastructure, not bot behavior.** `ServerDisconnected` was removed from `InterruptReason`. Gateway detects loss; supervisor invalidates the session and sends generic lifecycle commands. Reconnect/resync before new work. Verify server-side sticky-input cleanup separately: a disconnected engine cannot deliver a stop. Don't add network failure logic to reflexes.
 - The Java `SessionManager.onServerTickEnd` currently sends bot events, block deltas, section data, bot states, then entity snapshots. Tick state may be coalesced under backpressure. Drive execution by server ticks, use latest available timestamped entity data, and preserve event/world ordering. A world mirror is shared backing data for perception, **not shared bot knowledge**. Test blocked I/O, skipped ticks, stale mappings, reconnects, worker isolation and shutdown.
 

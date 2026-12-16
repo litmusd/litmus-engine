@@ -1,74 +1,82 @@
 # Stage 3 — Engine runtime and infrastructure
 
-**3.1 and 3.2 verified offline; later stages proposed only.** The [handoff](../HANDOFF.md) describes the working single-bot runtime and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+**Revised design (2026-12-16).** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+
+The earlier synchronous 3.1–3.2 prototype in `src/engine/` (`ActorSlot`, `PendingControl`, `Owners`, and the 5-state `Supervisor` FSM) is **superseded** and will be replaced by the simpler **Worker Pool + Thin Bot Manager** design below. Stages 1–2 (`BotActor`, operations, reflexes, vision, navigation, and `vision_preview`) remain unchanged.
 
 The goal is a runnable Rust engine that manages multiple bots against Minecraft without changing the behavior of a single [BotActor](../src/runtime/actor.rs). For identical ordered inputs and world views, a worker must produce the same per-bot results as direct execution.
 
-## Architecture to preserve
+## Design principles (why we simplified)
 
-- **Ownership:** the supervisor owns the registry and lifecycle. A fixed pool of dedicated `std::thread` workers owns the actors, initially with static assignment and one mutable owner per bot. No thread per actor, shared mutable actor handles or blocking socket calls in a tick.
-- **Identity:** route by session, bot and actor lifetime. A control epoch invalidates decisions within that lifetime; an execution ID identifies an accepted operation. Neither protects a replacement actor by itself. Check identity on inbound commands and observations and again before dispatching queued controls.
-- **Time and ordering:** server ticks drive execution, not a polling timer. Preserve the server's event → world updates → bot state → entity snapshot order. Apply relevant events and world updates before advancing a state. Use the latest available non-future entity data with source timestamps. Count elapsed simulation time across gaps; do not replay missed actions.
-- **Delivery:** use bounded channels. Coalesce only replaceable snapshots, preserving prerequisites such as inventory updates. Never silently discard critical events, stops, discrete actions or terminal results. Define overload handling before enabling live ingress. A stop must not wait for the next observation, and older queued movement must not restart a stopped bot.
-- **Perception:** share terrain backing, palette and immutable camera tables. A worker borrows a validated local view for one observation. Keep fog, visible entities, inventory and camera buffers private. Operations never query the raw mirror.
-- **Failure:** connection loss belongs to the gateway and supervisor, not `InterruptReason`. Invalidate the session, suspend work, clear obsolete inputs and resynchronize before admitting new work. Never promise a stop was delivered over a lost connection.
+The Stage 2.7 measurements show one full-camera tick takes ~0.56 ms, so a small fixed pool of 4 CPU threads comfortably serves 32–128 bots at 20 TPS (50 ms budget) over a single `litmus-server` connection.
+
+To keep the engine small, readable, and easy to maintain:
+
+- **Validate once at the real boundary:** do not re-check the same routing/identity/tick invariants at every layer down a single call chain.
+- **Do not model in-process threads as untrusted distributed nodes:** inserting or removing a `BotActor` in a worker thread's `HashMap` is an infallible local operation (a dead worker thread is a crash, not a retryable per-bot refusal). Avoid two-phase `Creating`/`Removing` handshakes, `StaleReply` checks, and `u64` counter-exhaustion error plumbing.
+- **Avoid duplicating `BotActor` state:** `BotActor` already rejects commands before the first observation (`MissingObservation`) and handles idle bots safely while keeping fog and reflexes alive. Drop redundant supervisor states (`AwaitingObservation`, `Suspended`).
+- **Build real threads directly:** do not build synchronous mock protocols (such as cross-thread slot borrows for `PendingControl`) that have to be rewritten once workers run on threads.
+
+## Architecture
+
+```text
+litmus-server (UDS)
+  ├── Reader thread ──► Shared World Mirror (chunks / SHM / palette / entities)
+  │                 └──► BotManager (thin routing + CRUD)
+  │                        ├──► Worker 0 (Mutex<WorkerInbox> + Condvar) ── HashMap<BotId, BotEntry>
+  │                        ├──► Worker 1 (Mutex<WorkerInbox> + Condvar) ── HashMap<BotId, BotEntry>
+  │                        └──► ...
+  └── Writer thread ◄── bounded outbound channel (BotActionFrame)
+                        controller output channel (OperationResult / InterruptionReport)
+```
+
+### 1. Worker pool (`N` dedicated `std::thread`s)
+
+- Each worker exclusively owns its assigned actors: `HashMap<BotId, BotEntry>` where `BotEntry` holds `(actor_gen: u64, actor: BotActor)`. No locks on actors, no shared mutable actor handles, and no blocking socket calls in a tick.
+- Each worker receives work through a small `Mutex<WorkerInbox> + Condvar` with three lanes:
+  1. **Commands (`VecDeque<WorkerCmd>`):** `Add`, `Remove`, `Reset`, `ClearAll`, `Shutdown`, and controller commands (`Start`, `Cancel`, `Abort`). Always drained before state ticks so stops never wait behind queued observations.
+  2. **Events (`HashMap<BotId, Vec<BotEventBatch>>`):** ordered per-bot event batches, applied immediately before that bot's next state tick (bounded per bot to prevent unbounded growth if states stall).
+  3. **States (`HashMap<BotId, StateInput>`):** overwrite-in-place per `BotId`. This gives O(1) latest-state coalescing and memory strictly bounded by the number of bots. When overwriting an unread state that carried an `inventory` payload with a newer state whose `inventory` is `None` and whose nonzero `inventory_hash` matches, carry the inventory forward.
+- On each tick, the worker borrows a read-only `WorldView` from the shared world mirror, advances `BotActor`, pushes any `BotActionFrame` to the outbound writer channel, and emits terminal `OperationResult` / `ScanSummary` / `InterruptionReport` outputs to the controller channel.
+
+### 2. Thin bot manager (supervisor)
+
+- Owns `Vec<WorkerHandle>`, a `HashMap<BotId, usize>` routing map, per-worker bot counts, and a monotonic `u64` counter for `actor_gen` and `session_id`.
+- Responsibilities are strictly CRUD, static pool assignment, routing, and lifecycle coordination:
+  - `add_bot(bot_id)` → reject duplicate `BotId`, pick the least-loaded worker (lowest index breaks ties), allocate `actor_gen`, record assignment, push `WorkerCmd::Add(bot_id, actor_gen)`.
+  - `remove_bot(bot_id)` → remove from routing map, decrement worker load, push `WorkerCmd::Remove(bot_id)` (worker calls `actor.reset()`, emits final result + stop frame, drops actor).
+  - `reset_bot(bot_id)` → push `WorkerCmd::Reset(bot_id)`.
+  - `route_events` / `route_state` / `send_command` → look up worker index once, push into that worker's inbox.
+  - `on_disconnect()` → rotate `session_id` (or drop/recreate the outbound writer channel), clear the routing map, and broadcast `WorkerCmd::ClearAll` to all workers.
+  - `shutdown()` → push `WorkerCmd::Shutdown` to every worker and `join()` all threads cleanly.
+
+### 3. Minimal invariants (enforced once)
+
+- **Stale controller commands:** an external controller (future Go L2) has decision latency and may send commands for an old bot instance or pre-reflex state. Tag commands with `(actor_gen, ControlEpoch)` and validate **once** inside the worker right before calling `BotActor`.
+- **Stops vs. older movement:** one worker owns each bot and pushes frames into a single FIFO outbound channel. A stop frame emitted on cancel/reset/reflex is naturally enqueued after any earlier movement frame for that bot, so no cross-thread slot re-validation is needed.
+- **Cross-session isolation:** connection loss is infrastructure, not `InterruptReason`. Recreating the outbound writer channel on reconnect (or gating the writer thread on `current_session: AtomicU64`) discards any in-flight frames from the old session by construction. Never promise a stop reached Minecraft over a lost connection.
+- **Perception isolation:** share terrain backing, palette, and immutable retina tables across workers, borrowing a validated local `WorldView` per tick. Keep fog, visible entities, inventory, and camera buffers private inside each `BotActor`.
+
+### 4. Server I/O (split reader/writer)
+
+- Keep blocking `std::os::unix::net::UnixStream` I/O on two dedicated threads (cloned socket: one reader, one writer) so stalled inbound reads cannot block outgoing stops.
+- Preserve the server's tick order: apply `BotEventBatch` and world updates (chunks, block deltas, palette, entities) before routing `BotTickState` to workers.
 
 ## Delivery milestones
 
-Each row identifies the deliverable and the evidence needed to move on. The supervisor and workers can initially use synthetic inputs and an in-process test harness. Replace test wiring with bounded scheduling in 3.4, not a second actor loop.
-
-### A. Concurrent runtime without Minecraft
-
-| Stage | Deliverable | Acceptance example |
+| Stage | Deliverable | Acceptance criteria |
 | --- | --- | --- |
-| 3.1 Foundation | Configuration, ownership boundaries, session and actor-lifetime identities, typed local messages and errors. | Recreate the same bot ID; reject old traffic even if the new actor has the same epoch and execution sequence. |
-| 3.2 Supervisor | Bot registry, assignment policy, creation/removal, suspend/reset/resume and shutdown transitions. | Duplicate registration cannot create two owners. Removal finalizes active work once and invalidates pending work. |
-| 3.3 Worker pool | Fixed standard threads, static assignment, exclusive actor ownership and orderly worker joins. | Replay independent actors on one and multiple workers. Compare per-bot outputs with [serial replay](../tests/runtime_scenarios.rs), not global completion order. |
-| 3.4 Mailboxes and scheduling | Bounded routing, ordered events, coalesced states, prompt stops, fairness and explicit overload handling. | Stall one consumer and flood replaceable states. Preserve damage and terminal delivery, bound memory and keep unrelated bots responsive. |
-
-### B. Live engine
-
-| Stage | Deliverable | Acceptance example |
-| --- | --- | --- |
-| 3.5 Shared world mirror | Integrate existing terrain, palette and entity mirrors with validated SHM generations and safe read lifetimes. | Recycle a section slot during updates. No stale data reaches perception; two viewpoints still yield independent knowledge. |
-| 3.6 Server gateway | Authentication, UDS framing, request correlation, subscriptions and independent read/write progress. | With inbound reads stalled, send a stop to a writable peer. Handle partial frames, blocked writes and disconnects without wedging a worker. |
-| 3.7 Engine integration | Replace the [placeholder binary](../src/main.rs) with a configurable host joining supervisor, workers, mirror and gateway. Keep the manual preview. | Drive two bots through a scripted local harness, first with a test peer, then on an authorized test server. Verify routing and control isolation. |
-
-### C. Reliability and verification
-
-| Stage | Deliverable | Acceptance example |
-| --- | --- | --- |
-| 3.8 Recovery and shutdown | Session invalidation, reconnect policy, fresh subscriptions and mappings, resynchronization barrier, controlled shutdown. | Disconnect during movement, reconnect with reused bot IDs, reject stale frames and wait for fresh state. Verify server-side sticky-input cleanup separately. |
-| 3.9 Diagnostics | Per-worker timing, queue depth and age, coalescing counts, stop latency, missed budgets and lifecycle diagnostics. | Identify a deliberately overloaded worker and trace a delayed stop by bot/session without logging secrets. |
-| 3.10 Verification | Concurrency regression tests, fault injection, sustained mixed workloads, scaling comparisons and live checks. | Compare with Stage 2 traces and release baseline; record p50/p95/p99, overruns, RSS and recovery behavior. Clearly mark missing live evidence. |
-
-## 3.1 first slice
-
-**Execution note:** implement only the synchronous routing boundary in `src/engine`, leaving `BotActor`, preview and IPC unchanged. The first milestone adds explicit positive limits and one checked identity issuer per engine. Keep the issuer across sessions; replacing a bot allocates a fresh lifetime, while resetting it preserves the key.
-
-1. Validate nonzero worker count and queue capacities. Define local routing identities independently of sockets, channel implementations and wire schemas.
-2. Wrap existing actor commands and outputs in owned routing metadata. Keep borrowed world views local to a worker; do not put SHM references into queued messages.
-3. Use a synthetic observation → start `Wait` → advance → terminal result test. Verify the response carries the original bot/lifetime and execution identity. Reject a wrong bot, replaced lifetime or obsolete session without mutating the current actor.
-4. Test an old outbound movement frame after cancellation and a replacement session. The route must reject it without losing the original terminal result. A later observation alone must not invalidate a current-epoch decision.
-
-**Completed checkpoint (2026-12-16):** [ActorSlot](../src/engine/slot.rs) validates routes and payload IDs before calling the actor. Cancellation checks both scoped tokens. [PendingControl](../src/engine/output.rs) captures the post-transition epoch and consumes only the frame at validation, borrowing the current slot or rejecting absent authority. Keep the original route on results and reports even after retirement. The harness supplies the current owner; registry uniqueness, same-epoch ordering and synchronization with a real writer remain unproven. No threads, queues, gateway, reconnect logic or controller protocol were added.
-
-**Offline evidence:** `cargo test --locked --all-targets` passed 132 tests (120 baseline + 12 foundation). Release `--lib engine::` and `--test runtime_scenarios` passed, as did doc tests, all-target Clippy with warnings denied, release preview build and `--demo --once --ascii`. [Routing tests](../src/engine/tests.rs) compare direct and routed transitions and force actor-local ID collisions. [Dispatch tests](../src/engine/tests/dispatch.rs) retain real movement through cancellation, replacement and damage. Routed observations were synthetic; no live or concurrent capacity claim.
-
-## 3.2 execution note
-
-**Completed offline (2026-12-16).** The [supervisor](../src/engine/supervisor/mod.rs) reserves the least-loaded worker (lowest ID breaks ties), including during creation and retirement. Only [logical owners](../src/engine/supervisor/worker.rs) store slots. Creation refusal rolls back; uncertain ownership blocks reuse. A valid first state enables commands. Hard suspension resets perception, pending reflexes and clock, not lifetime or execution counter. Resume requires a fresh state. Capture `InputRoute` before buffering: reset rotates its generation independently of decision epochs. This cannot identify unstamped old network data.
-
-[Retirement](../src/engine/supervisor/lifecycle.rs) returns the final result separately from stop disposition and retirement acknowledgement. Retry only outstanding retirement, not finalization. [Invalidation](../src/engine/supervisor/session.rs) disables admission and dispatch before local teardown; activate a fresh session only after all owners retire. Drain completion means no reservations remain, not that any stop reached Minecraft. Stop handoff is an offline sink. Synchronous owner calls and typed replies are not a threaded protocol: move calls requiring slot borrows onto the owning threads in 3.3. No real queues or reconnect logic.
-
-**Evidence:** 141 all-target tests (132 baseline + 9 supervisor), 21 release engine tests and both release replays passed. Doc tests, Clippy with warnings denied, touched Rust formatting, release preview build and offline ASCII smoke passed. [Tests](../src/engine/supervisor/tests.rs) include direct-slot parity, delayed creation, stale inputs and retirement refusal. [Drain tests](../src/engine/supervisor/tests/drain.rs) cover mixed shutdown and 10,000 actions (seed 501, 32 bot IDs, four logical workers), checking reservation counts, ownership and terminal accounting. Synthetic observations only; no live or concurrent evidence.
+| **3.1 Worker pool & thin bot manager** | Replace `src/engine/` with `BotManager`, `WorkerPool` (`std::thread`), coalescing `WorkerInbox`, and single-boundary `(actor_gen, ControlEpoch)` validation. | Multi-worker replay matches serial [runtime_scenarios](../tests/runtime_scenarios.rs) per bot. Re-adding a `BotId` rejects commands stamped with the old `actor_gen`. Flooding replaceable states bounds memory, preserves damage events, inventory snapshots, and priority stops. `shutdown()` finalizes active ops once and joins all threads. |
+| **3.2 Shared world mirror** | Wire existing `src/vision/{world,shm,palette,entity}.rs` behind concurrent read-only views with SHM generation validation for worker threads. | Recycling a section slot during concurrent updates never leaks stale voxel data into perception. Two bots on different workers viewing the same terrain build independent fog and visibility. |
+| **3.3 Server gateway, reconnect & engine binary** | Split blocking UDS reader/writer threads, auth/subscription/RPC correlation, disconnect reset + reconnect resync, and replace placeholder [src/main.rs](../src/main.rs) (keep `vision_preview`). | With inbound reads stalled, a stop frame still reaches a writable peer. Disconnect + reconnect with reused `BotId` drops stale frames and waits for fresh state. Drive 2+ bots through a test peer and an authorized test server. |
+| **3.4 Verification & diagnostics** | Multi-bot benchmarks (including active `MoveTo` planners and RSS), fault injection, and lightweight counters (worker tick timing, coalesced counts, queue depth) where measurements warrant them. | Record multi-bot p50/p95/p99, overruns, RSS, and reconnect recovery compared against the [Stage 2.7 baseline](runtime_verification.md). Clearly mark any remaining unverified live checks. |
 
 ## Decisions still open
 
-- **Gateway I/O at 3.6:** default to dedicated blocking reader/writer threads for a small number of persistent connections. The [current client](../src/ipc/client.rs) is blocking; splitting reads, writes and request correlation needs explicit design. Consider Tokio for gateway I/O and timers only if connection management warrants a new dependency. Keep CPU workers separate either way: DDA and A* have no natural async yield points. No Tokio comparison has been measured and no new dependency is approved.
-- **Queue policy at 3.4:** decide capacities, stop priority, fairness and the response to a stalled state stream. The [detector](../src/reflex/detection.rs) retains signals until an applicable state arrives. A bounded mailbox alone does not bound signals already forwarded to it. Test this failure mode rather than dropping events.
-- **Sizing at 3.10:** 64 sequential warmed idle actors took 36.79 ms median and 128 took 74.13 ms against a nominal 50 ms budget. These are not worker-count recommendations. Measure skew, active planner memory, difficult searches, varied scenes, gateway costs and tail latency before changing assignment or camera fidelity.
+- **Gateway I/O at 3.3:** default to dedicated blocking reader/writer threads on a cloned `UnixStream`. Consider Tokio only if future multi-connection management justifies a new dependency; keep CPU worker threads separate either way (DDA and A* have no async yield points). No new production dependency is approved.
+- **Stalled state stream with ongoing events at 3.1:** `ReflexController`'s detector buffers event signals until an applicable state arrives. Bound the per-bot event queue in `WorkerInbox` explicitly (e.g., fold/coalesce older signal flags or cap per bot) so a stalled state stream cannot grow memory without bound.
+- **Worker count sizing at 3.4:** measure active planner memory, varied scenes, and multi-worker tail latency before choosing a default worker count.
 
 ## Outside Stage 3
 
-The external Controller Gateway, scripted controller interface and wire contract belong to Stage 4. Semantic interpretation is Stage 5. Broader integration, optimization and the final three-layer design record are Stage 6. L1/L2 remain future Go services. Do not conflate the Minecraft server protocol with the future controller protocol.
+The external Controller Gateway, scripted controller interface, and wire contract belong to Stage 4. Semantic interpretation is Stage 5. Broader integration, optimization, and the final three-layer design record are Stage 6. L1/L2 remain future Go services. Do not conflate the Minecraft server protocol with the future controller protocol.
