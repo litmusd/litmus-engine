@@ -19,6 +19,10 @@ pub(super) enum DispatchError {
 }
 
 impl PendingControl {
+    pub(super) fn key(&self) -> ActorKey {
+        self.stamp.actor()
+    }
+
     /// Borrow the current owner at dispatch, never a cached decision token.
     /// Same-epoch controls still require ordered delivery by the future scheduler.
     pub fn validate_for_dispatch(

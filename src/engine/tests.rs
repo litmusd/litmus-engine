@@ -17,7 +17,7 @@ fn slot() -> ActorSlot {
     ActorSlot::new(ids.actor(session, BotId(7)).unwrap())
 }
 
-fn input(key: ActorKey, tick: u64, advancement: Advancement) -> Routed<StateInput> {
+pub(super) fn input(key: ActorKey, tick: u64, advancement: Advancement) -> Routed<StateInput> {
     Routed {
         key,
         payload: StateInput {
@@ -38,7 +38,7 @@ fn input(key: ActorKey, tick: u64, advancement: Advancement) -> Routed<StateInpu
     }
 }
 
-fn damage(key: ActorKey, tick: u64) -> Routed<BotEventBatch> {
+pub(super) fn damage(key: ActorKey, tick: u64) -> Routed<BotEventBatch> {
     Routed {
         key,
         payload: BotEventBatch {
@@ -57,7 +57,7 @@ fn advance(slot: &mut ActorSlot, tick: u64) -> RoutedOutput {
         .unwrap()
 }
 
-fn wait() -> OperationRequest {
+pub(super) fn wait() -> OperationRequest {
     OperationRequest::Wait(WaitRequest { ticks: 3 })
 }
 

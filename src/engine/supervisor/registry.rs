@@ -5,6 +5,16 @@ use std::collections::HashMap;
 pub(super) struct Record {
     pub registration: Registration,
     pub state: Lifecycle,
+    pub generation: std::num::NonZeroU64,
+}
+
+impl Record {
+    pub fn input_route(&self) -> super::InputRoute {
+        super::InputRoute {
+            registration: self.registration,
+            generation: self.generation,
+        }
+    }
 }
 
 pub(super) struct Registry {
@@ -51,6 +61,7 @@ impl Registry {
             Record {
                 registration,
                 state: Lifecycle::Creating,
+                generation: std::num::NonZeroU64::MIN,
             },
         );
         Ok(registration)
