@@ -7,6 +7,9 @@ mod message;
 mod output;
 #[cfg_attr(not(test), allow(dead_code))]
 mod slot;
+// The first production caller will be the threaded host. Exercise the same code offline.
+#[cfg_attr(not(test), allow(dead_code))]
+mod supervisor;
 
 #[cfg(test)]
 mod tests;

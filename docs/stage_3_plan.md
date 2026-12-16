@@ -1,6 +1,6 @@
 # Stage 3 — Engine runtime and infrastructure
 
-**3.1 implemented and verified offline; later stages proposed only.** The [handoff](../HANDOFF.md) describes the working single-bot runtime and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+**3.1 verified offline; 3.2 approved, later stages proposed only.** The [handoff](../HANDOFF.md) describes the working single-bot runtime and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
 
 The goal is a runnable Rust engine that manages multiple bots against Minecraft without changing the behavior of a single [BotActor](../src/runtime/actor.rs). For identical ordered inputs and world views, a worker must produce the same per-bot results as direct execution.
 
@@ -54,6 +54,10 @@ Each row identifies the deliverable and the evidence needed to move on. The supe
 **Completed checkpoint (2026-12-16):** [ActorSlot](../src/engine/slot.rs) validates routes and payload IDs before calling the actor. Cancellation checks both scoped tokens. [PendingControl](../src/engine/output.rs) captures the post-transition epoch and consumes only the frame at validation, borrowing the current slot or rejecting absent authority. Keep the original route on results and reports even after retirement. The harness supplies the current owner; registry uniqueness, same-epoch ordering and synchronization with a real writer remain unproven. No threads, queues, gateway, reconnect logic or controller protocol were added.
 
 **Offline evidence:** `cargo test --locked --all-targets` passed 132 tests (120 baseline + 12 foundation). Release `--lib engine::` and `--test runtime_scenarios` passed, as did doc tests, all-target Clippy with warnings denied, release preview build and `--demo --once --ascii`. [Routing tests](../src/engine/tests.rs) compare direct and routed transitions and force actor-local ID collisions. [Dispatch tests](../src/engine/tests/dispatch.rs) retain real movement through cancellation, replacement and damage. Routed observations were synthetic; no live or concurrent capacity claim.
+
+## 3.2 execution note
+
+Synchronous supervisor only. Registry reservations count toward static least-loaded assignment (lowest ID breaks ties), including creation and retirement. Owners, not the registry, hold slots. Next: validate supervised routing, hard suspension and input generations, final output before retirement, local session invalidation and orderly shutdown. No transport, threads or real queues.
 
 ## Decisions still open
 

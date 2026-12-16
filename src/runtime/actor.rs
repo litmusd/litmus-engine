@@ -14,7 +14,7 @@ use crate::operation::{
 };
 use crate::reflex::{RecoveryOutcome, ReflexController};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BotId(pub u32);
 
 pub struct BotActor {
