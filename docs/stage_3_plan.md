@@ -1,6 +1,6 @@
 # Stage 3 — Engine runtime and infrastructure
 
-**3.1 verified offline; 3.2 approved, later stages proposed only.** The [handoff](../HANDOFF.md) describes the working single-bot runtime and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+**3.1 and 3.2 verified offline; later stages proposed only.** The [handoff](../HANDOFF.md) describes the working single-bot runtime and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
 
 The goal is a runnable Rust engine that manages multiple bots against Minecraft without changing the behavior of a single [BotActor](../src/runtime/actor.rs). For identical ordered inputs and world views, a worker must produce the same per-bot results as direct execution.
 
@@ -57,7 +57,11 @@ Each row identifies the deliverable and the evidence needed to move on. The supe
 
 ## 3.2 execution note
 
-Synchronous supervisor only. Registry reservations count toward static least-loaded assignment (lowest ID breaks ties), including creation and retirement. Owners, not the registry, hold slots. Next: validate supervised routing, hard suspension and input generations, final output before retirement, local session invalidation and orderly shutdown. No transport, threads or real queues.
+**Completed offline (2026-12-16).** The [supervisor](../src/engine/supervisor/mod.rs) reserves the least-loaded worker (lowest ID breaks ties), including during creation and retirement. Only [logical owners](../src/engine/supervisor/worker.rs) store slots. Creation refusal rolls back; uncertain ownership blocks reuse. A valid first state enables commands. Hard suspension resets perception, pending reflexes and clock, not lifetime or execution counter. Resume requires a fresh state. Capture `InputRoute` before buffering: reset rotates its generation independently of decision epochs. This cannot identify unstamped old network data.
+
+[Retirement](../src/engine/supervisor/lifecycle.rs) returns the final result separately from stop disposition and retirement acknowledgement. Retry only outstanding retirement, not finalization. [Invalidation](../src/engine/supervisor/session.rs) disables admission and dispatch before local teardown; activate a fresh session only after all owners retire. Drain completion means no reservations remain, not that any stop reached Minecraft. Stop handoff is an offline sink. Synchronous owner calls and typed replies are not a threaded protocol: move calls requiring slot borrows onto the owning threads in 3.3. No real queues or reconnect logic.
+
+**Evidence:** 141 all-target tests (132 baseline + 9 supervisor), 21 release engine tests and both release replays passed. Doc tests, Clippy with warnings denied, touched Rust formatting, release preview build and offline ASCII smoke passed. [Tests](../src/engine/supervisor/tests.rs) include direct-slot parity, delayed creation, stale inputs and retirement refusal. [Drain tests](../src/engine/supervisor/tests/drain.rs) cover mixed shutdown and 10,000 actions (seed 501, 32 bot IDs, four logical workers), checking reservation counts, ownership and terminal accounting. Synthetic observations only; no live or concurrent evidence.
 
 ## Decisions still open
 
