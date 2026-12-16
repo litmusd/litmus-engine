@@ -24,12 +24,29 @@ pub(super) struct Owners {
     pub refuse_creation: bool,
     #[cfg(test)]
     pub refuse_retire: Option<BotId>,
+    #[cfg(test)]
+    pub stops: Vec<super::BotActionFrame>,
 }
 
 impl Owners {
+    #[cfg(test)]
+    pub fn loads(&self) -> Vec<usize> {
+        self.workers.iter().map(HashMap::len).collect()
+    }
+
     /// The harness is the downstream sink, never a socket writer.
     pub fn handoff(&mut self, frame: super::BotActionFrame) -> super::lifecycle::Stop {
-        debug_assert!(frame.has_movement && frame.forward == 0.0 && frame.strafe == 0.0);
+        if !frame.has_movement
+            || frame.forward != 0.0
+            || frame.strafe != 0.0
+            || frame.jump
+            || frame.sneak
+            || frame.sprint
+        {
+            return super::lifecycle::Stop::Failed(Error::OwnerFailure);
+        }
+        #[cfg(test)]
+        self.stops.push(frame);
         super::lifecycle::Stop::HandedOff
     }
 
@@ -40,6 +57,8 @@ impl Owners {
             refuse_creation: false,
             #[cfg(test)]
             refuse_retire: None,
+            #[cfg(test)]
+            stops: Vec::new(),
         }
     }
 

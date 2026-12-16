@@ -1,4 +1,5 @@
 use super::*;
+mod drain;
 use crate::engine::tests::{damage, input, wait};
 use crate::operation::{InterruptReason, OperationStatus};
 use crate::runtime::Advancement::Realtime;
@@ -138,6 +139,59 @@ fn tick(
         input(route.registration.key, tick, Realtime).payload,
         |slot, state| slot.synthetic(state, &HitGrid::new(1, 1), &[]),
     )
+}
+
+#[test]
+fn uncertain_creation_blocks_reassignment_until_acknowledged() {
+    let (mut s, mut owners) = setup(2);
+    let key = s.ids.actor(s.session, BotId(7)).unwrap();
+    let registration = s.registry.reserve(key).unwrap();
+    let reply = owners.create(registration).unwrap();
+    assert_eq!(
+        s.register(&mut owners, key.bot()),
+        Err(Error::AlreadyRegistered)
+    );
+    assert_eq!(s.route(key, true), Err(Error::TransitionInProgress));
+    assert!(!s.shutdown(&mut owners).complete);
+    s.created(reply).unwrap();
+    assert_eq!(s.route(key, true), Err(Error::NotRunning));
+    assert!(s.shutdown(&mut owners).complete);
+    assert_eq!(owners.loads(), [0, 0]);
+}
+
+#[test]
+fn supervised_execution_matches_an_independent_slot() {
+    let (mut s, mut owners) = setup(2);
+    let reg = s.register(&mut owners, BotId(7)).unwrap();
+    let route = s.route(reg.key, true).unwrap();
+    let mut reference = ActorSlot::new(reg.key);
+    let hits = HitGrid::new(1, 1);
+    for n in [1, 2, 4, 5, 10] {
+        if n == 10 {
+            s.events(&mut owners, route, damage(reg.key, 6).payload)
+                .unwrap();
+            reference.ingest_events(damage(reg.key, 6)).unwrap();
+        }
+        assert_eq!(
+            tick(&mut s, &mut owners, route, n).unwrap(),
+            reference
+                .synthetic(input(reg.key, n, Realtime), &hits, &[])
+                .unwrap()
+        );
+        assert_eq!(
+            s.decision(&owners, reg.key).unwrap(),
+            reference.decision_token()
+        );
+        if n == 1 || n == 5 {
+            let start = || ActorCommand::Start(s.decision(&owners, reg.key).unwrap(), wait());
+            let cmd = start();
+            let expected = reference.command(start());
+            assert_eq!(
+                s.command(&mut owners, cmd),
+                expected.map_err(Error::Command)
+            );
+        }
+    }
 }
 
 #[test]

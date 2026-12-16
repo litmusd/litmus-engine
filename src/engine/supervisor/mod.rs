@@ -1,6 +1,7 @@
 //! Single-writer lifecycle metadata. Actor storage belongs to the assigned owners.
 mod lifecycle;
 mod registry;
+mod session;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -37,6 +38,8 @@ enum Lifecycle {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Error {
+    NotRunning,
+    NoActiveSession,
     AlreadyRegistered,
     UnknownBot,
     Route(RouteError),
@@ -63,6 +66,7 @@ struct InputRoute {
 struct Supervisor {
     ids: IdentityIssuer,
     session: SessionId,
+    state: session::State,
     registry: Registry,
 }
 
@@ -73,11 +77,13 @@ impl Supervisor {
         Ok(Self {
             ids,
             session,
+            state: session::State::Running,
             registry: Registry::new(config),
         })
     }
 
     fn register(&mut self, owners: &mut Owners, bot: BotId) -> Result<Registration, Error> {
+        self.admit()?;
         if self.registry.lookup(bot).is_some() {
             return Err(Error::AlreadyRegistered);
         }
@@ -110,6 +116,7 @@ impl Supervisor {
     }
 
     fn route(&self, key: ActorKey, observation: bool) -> Result<InputRoute, Error> {
+        self.admit()?;
         let record = self.registry.checked(key)?;
         match record.state {
             Lifecycle::Active => (),

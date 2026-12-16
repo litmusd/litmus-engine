@@ -35,6 +35,21 @@ impl Registry {
         self.records.get(&bot)
     }
 
+    pub fn keys(&self) -> Vec<ActorKey> {
+        let mut keys: Vec<_> = self.records.values().map(|r| r.registration.key).collect();
+        keys.sort_unstable_by_key(|key| key.bot().0);
+        keys
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn loads(&self) -> &[usize] {
+        &self.loads
+    }
+
     pub fn checked(&self, key: ActorKey) -> Result<&Record, Error> {
         let record = self.lookup(key.bot()).ok_or(Error::UnknownBot)?;
         record.registration.key.check(key).map_err(Error::Route)?;

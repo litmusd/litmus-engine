@@ -62,6 +62,7 @@ impl Supervisor {
         owners: &mut Owners,
         key: ActorKey,
     ) -> Result<Option<FinalOutput>, Error> {
+        self.admit()?;
         if self.registry.checked(key)?.state == Lifecycle::Suspended {
             return Ok(None);
         }
@@ -70,6 +71,7 @@ impl Supervisor {
     }
 
     pub(super) fn resume(&mut self, key: ActorKey) -> Result<(), Error> {
+        self.admit()?;
         self.registry
             .transition(key, Lifecycle::Suspended, Lifecycle::AwaitingObservation)
     }
@@ -79,6 +81,7 @@ impl Supervisor {
         owners: &mut Owners,
         key: ActorKey,
     ) -> Result<FinalOutput, Error> {
+        self.admit()?;
         let to = match self.registry.checked(key)?.state {
             Lifecycle::Suspended => Lifecycle::Suspended,
             _ => Lifecycle::AwaitingObservation,
@@ -87,6 +90,7 @@ impl Supervisor {
     }
 
     pub(super) fn remove(&mut self, owners: &mut Owners, key: ActorKey) -> Result<Removal, Error> {
+        self.admit()?;
         self.retire(owners, key, true)
     }
 
