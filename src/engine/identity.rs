@@ -23,6 +23,11 @@ pub enum RouteError {
 }
 
 impl ActorKey {
+    #[cfg(test)]
+    pub(super) fn with_session(self, session: SessionId) -> Self {
+        Self { session, ..self }
+    }
+
     pub fn session(self) -> SessionId {
         self.session
     }
