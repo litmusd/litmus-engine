@@ -1,6 +1,6 @@
 # Stage 3 — Engine runtime and infrastructure
 
-**Proposed sequence, not implemented.** Start with 3.1 only. The [handoff](../HANDOFF.md) describes the working single-bot runtime and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+**3.1 approved; later stages proposed only.** The [handoff](../HANDOFF.md) describes the working single-bot runtime and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
 
 The goal is a runnable Rust engine that manages multiple bots against Minecraft without changing the behavior of a single [BotActor](../src/runtime/actor.rs). For identical ordered inputs and world views, a worker must produce the same per-bot results as direct execution.
 
@@ -44,7 +44,7 @@ Each row identifies the deliverable and the evidence needed to move on. The supe
 
 ## 3.1 first slice
 
-**Review checkpoint:** prove the routing boundary with one synchronous actor before introducing threads. Exact Rust types and file layout are open for design approval.
+**Execution note:** implement only the synchronous routing boundary in `src/engine`, leaving `BotActor`, preview and IPC unchanged. The first milestone adds explicit positive limits and one checked identity issuer per engine. Keep the issuer across sessions; replacing a bot allocates a fresh lifetime, while resetting it preserves the key.
 
 1. Validate nonzero worker count and queue capacities. Define local routing identities independently of sockets, channel implementations and wire schemas.
 2. Wrap existing actor commands and outputs in owned routing metadata. Keep borrowed world views local to a worker; do not put SHM references into queued messages.

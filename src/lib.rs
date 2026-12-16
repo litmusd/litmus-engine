@@ -1,5 +1,6 @@
 pub mod action;
 pub mod control;
+pub mod engine;
 pub mod ipc;
 pub mod nav;
 pub mod operation;
