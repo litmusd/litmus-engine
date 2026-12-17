@@ -1,11 +1,13 @@
 //! Multi-bot worker pool and thin bot manager above the synchronous single-bot runtime.
 
+mod gateway;
 mod worker;
 mod world;
 
 #[cfg(test)]
 mod tests;
 
+pub use gateway::{DisconnectReason, Gateway, GatewayConfig, GatewayError};
 pub use world::SharedWorld;
 
 use std::collections::HashMap;
