@@ -1,12 +1,12 @@
 # Litmus bot behavior — engineering handoff
 
-**Next design review: [Stage 3.2 — Shared world mirror](docs/stage_3_plan.md).** As of 2026-12-17, Stages 1, 2, and Stage 3.1 (threaded `WorkerPool` + thin `BotManager` in `src/engine/`) are implemented and verified offline. The [live checklist](examples/vision_preview/README.md#verification) is still pending. The runnable integration is `vision_preview`; the engine binary remains a placeholder. No live world mirror integration, production gateway or Go backend exists yet.
+**Next design review: [Stage 3.3 — Server gateway, reconnect & engine binary](docs/stage_3_plan.md).** As of 2026-12-17, Stages 1, 2, 3.1 (threaded `WorkerPool` + thin `BotManager`), and 3.2 (`SharedWorld` over `ShmArena` in `src/engine/world.rs`) are implemented and verified offline. The [live checklist](examples/vision_preview/README.md#verification) is still pending. The runnable integration is `vision_preview`; the engine binary remains a placeholder. No production gateway or Go backend exists yet.
 
 | Status | Where to start |
 | --- | --- |
-| Shipped in the checkout | Stage 1 perception, navigation and reflexes; Stage 2 single-bot runtime, manual preview and offline verification; Stage 3.1 threaded `BotManager` + `WorkerPool` (`src/engine/`). See [implementation map](#what-is-implemented). |
-| Evidence | [120 baseline tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md); [Stage 3.1 offline concurrency & parity tests (126 total)](docs/stage_3_plan.md#31-execution-note). |
-| Next decision | Review [Stage 3.1 evidence](docs/stage_3_plan.md#31-execution-note) and propose Stage 3.2 (Shared world mirror implementing `WorldProvider`). |
+| Shipped in the checkout | Stage 1 perception, navigation and reflexes; Stage 2 single-bot runtime, manual preview and offline verification; Stage 3.1–3.2 threaded `BotManager`, `WorkerPool`, and `SharedWorld` (`src/engine/`). See [implementation map](#what-is-implemented). |
+| Evidence | [120 baseline tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md); [Stage 3.1–3.2 offline tests (128 total)](docs/stage_3_plan.md#32-execution-note). |
+| Next decision | Review [Stage 3.2 evidence](docs/stage_3_plan.md#32-execution-note) and propose Stage 3.3 (split UDS reader/writer gateway, reconnect handling, and `src/main.rs`). |
 
 ### Runtime execution note
 
@@ -22,11 +22,11 @@
 1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
 2. Check the checkout rather than assuming a particular branch or remote state. Reference points: `dc259fc` (Stage 1 integration), `91686d8` (shallow-water fix), `6c1639b` (Stage 2.6), `cfdda6e` (offline baseline), `494416c` (extended benchmark).
 3. From `litmus-engine`, run `git status --short --branch`, `git log -6 --oneline`, and `git merge-base --is-ancestor 494416c HEAD` (expect exit 0 on this history). If history differs, verify the runtime and benchmark sources before proceeding. Inspect staged and unstaged changes in each repo you touch. Don't reset or overwrite existing work.
-4. Check for live feedback. Read the [Stage 3 plan](docs/stage_3_plan.md), [src/engine/mod.rs](src/engine/mod.rs), [src/engine/worker.rs](src/engine/worker.rs), and [src/vision/world.rs](src/vision/world.rs) before proposing Stage 3.2 (concurrent `WorldProvider` backed by the shared world mirror).
+4. Check for live feedback. Read the [Stage 3 plan](docs/stage_3_plan.md), [src/engine/mod.rs](src/engine/mod.rs), [src/engine/world.rs](src/engine/world.rs), and [src/ipc/client.rs](src/ipc/client.rs) before proposing Stage 3.3 (split blocking UDS reader/writer gateway, reconnect resync, and `src/main.rs`).
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md, docs/runtime_verification.md and docs/stage_3_plan.md in the engine repo. Check for live feedback and propose a minimal Stage 3.2 design (SharedWorldMirror implementing WorldProvider over existing src/vision/world.rs, shm.rs, palette.rs, and entity.rs), with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
+> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md, docs/runtime_verification.md and docs/stage_3_plan.md in the engine repo. Check for live feedback and propose a minimal Stage 3.3 design (split blocking UDS reader/writer gateway wired to BotManager + SharedWorld, disconnect/reconnect resync, and replacing placeholder src/main.rs), with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
 
 ## What we're building and why
 
