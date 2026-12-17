@@ -1,8 +1,8 @@
 # Stage 3 — Engine runtime and infrastructure
 
-**Revised design (2026-12-16).** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+**Stage 3.1 verified offline (2026-12-17); 3.2–3.4 proposed.** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
 
-The earlier synchronous 3.1–3.2 prototype in `src/engine/` (`ActorSlot`, `PendingControl`, `Owners`, and the 5-state `Supervisor` FSM) is **superseded** and will be replaced by the simpler **Worker Pool + Thin Bot Manager** design below. Stages 1–2 (`BotActor`, operations, reflexes, vision, navigation, and `vision_preview`) remain unchanged.
+The earlier synchronous 3.1–3.2 prototype in `src/engine/` (`ActorSlot`, `PendingControl`, `Owners`, and the 5-state `Supervisor` FSM) has been replaced by the simpler **Worker Pool + Thin Bot Manager** implementation (`src/engine/{mod,worker,tests}.rs`). Stages 1–2 (`BotActor`, operations, reflexes, vision, navigation, and `vision_preview`) remain unchanged.
 
 The goal is a runnable Rust engine that manages multiple bots against Minecraft without changing the behavior of a single [BotActor](../src/runtime/actor.rs). For identical ordered inputs and world views, a worker must produce the same per-bot results as direct execution.
 
@@ -70,6 +70,12 @@ litmus-server (UDS)
 | **3.2 Shared world mirror** | Wire existing `src/vision/{world,shm,palette,entity}.rs` behind concurrent read-only views with SHM generation validation for worker threads. | Recycling a section slot during concurrent updates never leaks stale voxel data into perception. Two bots on different workers viewing the same terrain build independent fog and visibility. |
 | **3.3 Server gateway, reconnect & engine binary** | Split blocking UDS reader/writer threads, auth/subscription/RPC correlation, disconnect reset + reconnect resync, and replace placeholder [src/main.rs](../src/main.rs) (keep `vision_preview`). | With inbound reads stalled, a stop frame still reaches a writable peer. Disconnect + reconnect with reused `BotId` drops stale frames and waits for fresh state. Drive 2+ bots through a test peer and an authorized test server. |
 | **3.4 Verification & diagnostics** | Multi-bot benchmarks (including active `MoveTo` planners and RSS), fault injection, and lightweight counters (worker tick timing, coalesced counts, queue depth) where measurements warrant them. | Record multi-bot p50/p95/p99, overruns, RSS, and reconnect recovery compared against the [Stage 2.7 baseline](runtime_verification.md). Clearly mark any remaining unverified live checks. |
+
+## 3.1 execution note
+
+**Completed offline (2026-12-17).** Replaced the 15-file synchronous `src/engine/` prototype with 3 files: [src/engine/mod.rs](../src/engine/mod.rs) (`BotManager`, `Router`, `WorldProvider`, public message/reply types), [src/engine/worker.rs](../src/engine/worker.rs) (`WorkerInbox`, `spawn_worker`, exclusive `BotActor` ownership), and [src/engine/tests.rs](../src/engine/tests.rs). `add_bot` enqueues `WorkerCmd::Add` (purging any stale leftover inbox data for that bot) before exposing the route; `remove_bot` and `on_disconnect` synchronize on per-worker acks with zero locks held so two workers never simultaneously own the same `BotId`; `send_command` uses a 1-slot oneshot reply in the priority command lane; `WorkerInbox` coalesces `BotTickState` in place with matching-hash inventory carry-forward and folds overflowed event batches by unique `BotEventType`.
+
+**Offline evidence:** `cargo test --locked --all-targets` passed **126 tests** (120 Stage 2.7 baseline + 6 concurrent engine tests covering 1- and 4-worker replay parity, stale `BotHandle`/`ControlEpoch` rejection, gated 1,000-state coalescing with inventory carry-forward + 200-batch event cap + priority `Cancel`, disconnect session rotation, idempotent shutdown, and dropped outbound receivers). Release `engine::` tests, doc tests, all-target Clippy (`-D warnings`), release `vision_preview` build, and `--demo --once --ascii` passed. Synthetic `WorldProvider` only; no live world mirror or socket I/O yet.
 
 ## Decisions still open
 
