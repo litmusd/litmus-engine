@@ -1,6 +1,6 @@
 # Stage 3 — Engine runtime and infrastructure
 
-**Stage 3.1 and 3.2 verified offline (2026-12-17); 3.3–3.4 proposed.** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+**Stage 3.1–3.3 verified offline (2026-12-17); 3.4 proposed.** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
 
 The earlier synchronous 3.1–3.2 prototype in `src/engine/` (`ActorSlot`, `PendingControl`, `Owners`, and the 5-state `Supervisor` FSM) has been replaced by the simpler **Worker Pool + Thin Bot Manager** implementation (`src/engine/{mod,worker,tests}.rs`). Stages 1–2 (`BotActor`, operations, reflexes, vision, navigation, and `vision_preview`) remain unchanged.
 
@@ -82,6 +82,12 @@ litmus-server (UDS)
 **Completed offline (2026-12-17).** Added [src/engine/world.rs](../src/engine/world.rs) (`SharedWorld`, ~95 lines): wraps the existing zero-copy `ShmArena`, `WorldMirror`, `EntityMirror`, `NavPalette`, and dimension map behind a single `RwLock` plus immutable `RetinaTable`, implementing `WorldProvider` directly via `LocalChunkGrid::snapshot` and `actor.tick_world`. Workers take concurrent read locks and read SHM directly with zero copies; `SectionSlot::view` validates SHM slot generations on every lookup; unattached SHM or unknown dimensions fail closed (`RuntimeOutput::default()`).
 
 **Offline evidence:** `cargo test --locked --all-targets` passed **128 tests** (126 previous + 2 real-SHM tests covering independent bot viewpoints across 2 workers and recycled SHM slots / detached world protection). Release `engine::` tests (8/8) and all-target Clippy (`-D warnings`) passed.
+
+## 3.3 execution note
+
+**Completed offline (2026-12-17).** Added [src/engine/gateway.rs](../src/engine/gateway.rs) (`Gateway`, `GatewayConfig`, `DisconnectReason`, `GatewayError`) and replaced the placeholder [src/main.rs](../src/main.rs) with a configurable CLI host (`--socket`, `--token` / `LITMUS_AUTH_TOKEN`, `--workers`, `--chunk-radius`, `--entity-radius`, `--reconnect-ms`). `Gateway` splits blocking UDS I/O across a persistent action-writer thread (checking `session_id` to drop stale cross-session frames, with a socket write timeout) and a per-connection reader thread (dispatching `ServerPush` directly into `SharedWorld`/`Router` and correlating concurrent RPC replies via `pending_rpcs`), with zero nested locks and clean `Drop`/`shutdown` joins. `LitmusClient` and `vision_preview` remain untouched; no new Cargo dependencies were added.
+
+**Offline evidence:** `cargo test --locked --all-targets` passed **131 tests** (128 previous + 3 mock-`UnixListener` + real-SHM gateway tests covering stalled inbound reads with prompt outgoing stops and 2-bot isolation, disconnect/reconnect with reused `BotId` dropping stale frames and waiting for fresh state, and `ServerError`/EOF failing pending RPCs promptly). Release `engine::` tests (11/11), doc tests, all-target Clippy (`-D warnings`), release `litmus-engine` binary build + `--help`, and `vision_preview --demo --once --ascii` passed. Live `litmus-server` run remains pending.
 
 ## Decisions still open
 

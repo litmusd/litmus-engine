@@ -1,12 +1,12 @@
 # Litmus bot behavior — engineering handoff
 
-**Next design review: [Stage 3.3 — Server gateway, reconnect & engine binary](docs/stage_3_plan.md).** As of 2026-12-17, Stages 1, 2, 3.1 (threaded `WorkerPool` + thin `BotManager`), and 3.2 (`SharedWorld` over `ShmArena` in `src/engine/world.rs`) are implemented and verified offline. The [live checklist](examples/vision_preview/README.md#verification) is still pending. The runnable integration is `vision_preview`; the engine binary remains a placeholder. No production gateway or Go backend exists yet.
+**Next design review: [Stage 3.4 — Verification & diagnostics](docs/stage_3_plan.md).** As of 2026-12-17, Stages 1, 2, and 3.1–3.3 (`BotManager`, `WorkerPool`, `SharedWorld`, split UDS `Gateway`, and the runnable `litmus-engine` binary) are implemented and verified offline. The [live checklist](examples/vision_preview/README.md#verification) and live multi-bot server run are still pending. No Go backend exists yet.
 
 | Status | Where to start |
 | --- | --- |
-| Shipped in the checkout | Stage 1 perception, navigation and reflexes; Stage 2 single-bot runtime, manual preview and offline verification; Stage 3.1–3.2 threaded `BotManager`, `WorkerPool`, and `SharedWorld` (`src/engine/`). See [implementation map](#what-is-implemented). |
-| Evidence | [120 baseline tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md); [Stage 3.1–3.2 offline tests (128 total)](docs/stage_3_plan.md#32-execution-note). |
-| Next decision | Review [Stage 3.2 evidence](docs/stage_3_plan.md#32-execution-note) and propose Stage 3.3 (split UDS reader/writer gateway, reconnect handling, and `src/main.rs`). |
+| Shipped in the checkout | Stage 1–2 single-bot runtime & `vision_preview`; Stage 3.1–3.3 concurrent `BotManager`, `WorkerPool`, `SharedWorld`, split UDS `Gateway`, and `src/main.rs` (`src/engine/`). See [implementation map](#what-is-implemented). |
+| Evidence | [120 baseline tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md); [Stage 3.1–3.3 offline tests (131 total)](docs/stage_3_plan.md#33-execution-note). |
+| Next decision | Review [Stage 3.3 evidence](docs/stage_3_plan.md#33-execution-note) and run Stage 3.4 (multi-bot benchmarks/RSS, live server verification, and lightweight diagnostics only where justified). |
 
 ### Runtime execution note
 
@@ -22,11 +22,11 @@
 1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
 2. Check the checkout rather than assuming a particular branch or remote state. Reference points: `dc259fc` (Stage 1 integration), `91686d8` (shallow-water fix), `6c1639b` (Stage 2.6), `cfdda6e` (offline baseline), `494416c` (extended benchmark).
 3. From `litmus-engine`, run `git status --short --branch`, `git log -6 --oneline`, and `git merge-base --is-ancestor 494416c HEAD` (expect exit 0 on this history). If history differs, verify the runtime and benchmark sources before proceeding. Inspect staged and unstaged changes in each repo you touch. Don't reset or overwrite existing work.
-4. Check for live feedback. Read the [Stage 3 plan](docs/stage_3_plan.md), [src/engine/mod.rs](src/engine/mod.rs), [src/engine/world.rs](src/engine/world.rs), and [src/ipc/client.rs](src/ipc/client.rs) before proposing Stage 3.3 (split blocking UDS reader/writer gateway, reconnect resync, and `src/main.rs`).
+4. Check for live feedback. Read the [Stage 3 plan](docs/stage_3_plan.md), [src/engine/gateway.rs](src/engine/gateway.rs), and [src/main.rs](src/main.rs) before running Stage 3.4 (multi-bot benchmarks/RSS, fault-injection verification, live server checks, and minimal diagnostics).
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md, docs/runtime_verification.md and docs/stage_3_plan.md in the engine repo. Check for live feedback and propose a minimal Stage 3.3 design (split blocking UDS reader/writer gateway wired to BotManager + SharedWorld, disconnect/reconnect resync, and replacing placeholder src/main.rs), with acceptance cases. Wait for approval before implementing it. Keep transport out of the actor and preserve the manual previewer.
+> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md, docs/runtime_verification.md and docs/stage_3_plan.md in the engine repo. Check for live feedback and propose a focused Stage 3.4 verification & diagnostics pass (multi-bot latency/RSS measurements including active planners, fault-injection checks, and minimal counters only where measurements justify them). Wait for approval before implementing.
 
 ## What we're building and why
 
@@ -42,7 +42,7 @@ The goal is autonomous Minecraft bots that act on **their own observations**, no
 
 ### Repositories and workflow
 
-- `litmus-engine/` (this repo): Rust perception, navigation, operations, reflexes, IPC client and previewer. `src/main.rs` still prints `Hello, world!`. Do not assume a production runtime exists.
+- `litmus-engine/` (this repo): Rust perception, navigation, operations, reflexes, IPC client, previewer, and Stage 3.1–3.3 multi-bot engine host (`src/engine/`, `src/main.rs`). Live multi-bot verification is still pending.
 - `../litmus-mods/`: Java Minecraft server integration (`litmus-server`, Fabric/Carpet, Gradle). Read its `AGENTS.md` before changes. Preserve unrelated files.
 - `../litmus-proto/`: canonical shared Protobuf schema, currently `litmus/server/v1/server.proto`. No Go↔engine behavior transport yet. Do not edit generated bindings. The Java server protocol and a future controller protocol are different boundaries.
 - Workspace references: `../architecture_plan.md`, `../architecture_plan_plain.md`, `../rust_vision_nav_design.md`. Older proposals mention `litmus-rust`, Tokio or features not yet built. Use the current checkout and the decisions below over older aspirational descriptions.
