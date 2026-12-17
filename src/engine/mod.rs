@@ -1,9 +1,12 @@
 //! Multi-bot worker pool and thin bot manager above the synchronous single-bot runtime.
 
 mod worker;
+mod world;
 
 #[cfg(test)]
 mod tests;
+
+pub use world::SharedWorld;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
