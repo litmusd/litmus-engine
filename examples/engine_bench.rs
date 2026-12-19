@@ -193,6 +193,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     report("serial_admission", admission);
     report("admission_plus_first_tick", burst);
     report("active", active);
+    let stats = manager.worker_stats();
+    assert_eq!(
+        stats.iter().map(|s| s.ticks).sum::<u64>(),
+        u64::from(bots) * (4 + 20 * cycles as u64)
+    );
+    for (idx, worker) in stats.iter().enumerate() {
+        assert_eq!(worker.coalesced_states, 0);
+        println!("worker={idx} {worker:?}");
+    }
     manager.shutdown();
     Ok(())
 }

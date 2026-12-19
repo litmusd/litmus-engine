@@ -8,6 +8,7 @@ mod world;
 mod tests;
 
 pub use gateway::{DisconnectReason, Gateway, GatewayConfig, GatewayError};
+pub use worker::WorkerStats;
 pub use world::SharedWorld;
 
 use std::collections::HashMap;
@@ -230,6 +231,11 @@ impl BotManager {
 
     pub fn current_session(&self) -> u64 {
         self.session_id.load(Ordering::Acquire)
+    }
+
+    /// Independent snapshots in worker index order; does not wait for ticks to finish.
+    pub fn worker_stats(&self) -> Vec<WorkerStats> {
+        self.inboxes.iter().map(|inbox| inbox.stats()).collect()
     }
 
     pub fn worker_loads(&self) -> &[usize] {

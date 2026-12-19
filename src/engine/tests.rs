@@ -641,8 +641,19 @@ fn coalescing_preserves_inventory_bounded_events_and_priority_cancel() {
                     execution_id,
                 })
             });
-            std::thread::sleep(Duration::from_millis(10));
+            let start = std::time::Instant::now();
+            while mgr.worker_stats()[0].pending_commands == 0
+                && start.elapsed() < Duration::from_secs(2)
+            {
+                std::thread::yield_now();
+            }
+            let queued = mgr.worker_stats()[0];
             world.release_gate();
+            assert_eq!(queued.pending_commands, 1);
+            assert_eq!(queued.pending_states, 1);
+            assert_eq!(queued.peak_pending_states, 1);
+            assert_eq!(queued.coalesced_states, 999);
+            assert_eq!(queued.folded_event_batches, 192);
             t.join().unwrap()
         })
     };
@@ -651,6 +662,10 @@ fn coalescing_preserves_inventory_bounded_events_and_priority_cancel() {
 
     // Only 3 ticks total ran: initial tick 1, gated tick 2, and ONE coalesced tick 1010.
     assert_eq!(world.ticks_seen.load(Ordering::Acquire), 3);
+    let stats = mgr.worker_stats()[0];
+    assert_eq!(stats.ticks, 3);
+    assert_eq!((stats.pending_states, stats.pending_commands), (0, 0));
+    assert!(stats.max_latency >= stats.max_service && !stats.max_service.is_zero());
     assert!(world.saw_carried_inventory.load(Ordering::Acquire));
 
     let events = drain_all(&events_rx);

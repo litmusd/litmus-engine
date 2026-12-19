@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::ipc::proto::v1::BotEventBatch;
 use crate::runtime::{BotActor, BotId, ControlEpoch, RuntimeOutput};
@@ -32,10 +33,27 @@ pub(super) enum WorkerCmd {
     },
 }
 
+/// Cumulative since worker creation (including previous sessions). Queue
+/// gauges exclude in-flight work. Timings include output channel backpressure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkerStats {
+    pub ticks: u64,
+    pub coalesced_states: u64,
+    pub folded_event_batches: u64,
+    pub pending_commands: usize,
+    pub pending_states: usize,
+    pub peak_pending_states: usize,
+    pub max_service: Duration,
+    pub max_latency: Duration,
+    /// Latest accepted state enqueue through end of processing, over 50 ms.
+    pub late_states: u64,
+}
+
 struct InboxState {
+    stats: WorkerStats,
     commands: VecDeque<WorkerCmd>,
     events: HashMap<BotId, Vec<BotEventBatch>>,
-    states: HashMap<BotId, StateInput>,
+    states: HashMap<BotId, (StateInput, Instant)>,
     state_order: VecDeque<BotId>,
     sync_waiters: Vec<SyncSender<()>>,
     pending_clear: Option<(u64, SyncSender<()>)>,
@@ -45,6 +63,7 @@ struct InboxState {
 impl InboxState {
     fn new() -> Self {
         Self {
+            stats: WorkerStats::default(),
             commands: VecDeque::new(),
             events: HashMap::new(),
             states: HashMap::new(),
@@ -79,6 +98,15 @@ impl WorkerInbox {
             state: Mutex::new(InboxState::new()),
             wake: Condvar::new(),
             max_pending_events,
+        }
+    }
+
+    pub(super) fn stats(&self) -> WorkerStats {
+        let guard = self.state.lock().expect("worker inbox poisoned");
+        WorkerStats {
+            pending_commands: guard.commands.len(),
+            pending_states: guard.states.len(),
+            ..guard.stats
         }
     }
 
@@ -121,6 +149,7 @@ impl WorkerInbox {
                     last.events.push(ev);
                 }
             }
+            guard.stats.folded_event_batches += 1;
         }
     }
 
@@ -130,11 +159,18 @@ impl WorkerInbox {
             return;
         }
         let bot_id = BotId(input.state.bot_id);
-        if let Some(old) = guard.states.get_mut(&bot_id) {
+        if let Some((old, queued)) = guard.states.get_mut(&bot_id) {
+            if input.state.server_tick < old.state.server_tick {
+                return;
+            }
             coalesce_state(old, input);
+            *queued = Instant::now();
+            guard.stats.coalesced_states += 1;
         } else {
-            guard.states.insert(bot_id, input);
+            guard.states.insert(bot_id, (input, Instant::now()));
             guard.state_order.push_back(bot_id);
+            guard.stats.peak_pending_states =
+                guard.stats.peak_pending_states.max(guard.states.len());
         }
         self.wake.notify_one();
     }
@@ -177,9 +213,6 @@ impl WorkerInbox {
 }
 
 fn coalesce_state(old: &mut StateInput, mut new: StateInput) {
-    if new.state.server_tick < old.state.server_tick {
-        return;
-    }
     if new.state.inventory.is_none()
         && new.state.inventory_hash != 0
         && old.state.inventory_hash == new.state.inventory_hash
@@ -204,6 +237,7 @@ enum WorkItem {
         bot_id: BotId,
         events: Vec<BotEventBatch>,
         state: StateInput,
+        queued: Instant,
     },
     Shutdown,
 }
@@ -243,8 +277,9 @@ pub(super) fn spawn_worker<W: WorldProvider>(
 
 impl<W: WorldProvider> Worker<W> {
     fn run(&mut self) {
+        let mut timings = None;
         loop {
-            match self.next_item() {
+            match self.next_item(timings.take()) {
                 WorkItem::ClearAll { next_session, ack } => {
                     self.clear_all(next_session);
                     let _ = ack.send(());
@@ -254,7 +289,13 @@ impl<W: WorldProvider> Worker<W> {
                     bot_id,
                     events,
                     state,
-                } => self.handle_tick(bot_id, events, state),
+                    queued,
+                } => {
+                    let start = Instant::now();
+                    self.handle_tick(bot_id, events, state);
+                    let end = Instant::now();
+                    timings = Some((end - start, end - queued));
+                }
                 WorkItem::Shutdown => {
                     self.finalize_all(true);
                     break;
@@ -263,8 +304,16 @@ impl<W: WorldProvider> Worker<W> {
         }
     }
 
-    fn next_item(&self) -> WorkItem {
+    fn next_item(&self, timings: Option<(Duration, Duration)>) -> WorkItem {
         let mut guard = self.inbox.state.lock().expect("worker inbox poisoned");
+        // Publish before sync acks without adding a lock acquisition per tick.
+        if let Some((service, latency)) = timings {
+            let stats = &mut guard.stats;
+            stats.ticks += 1;
+            stats.max_service = stats.max_service.max(service);
+            stats.max_latency = stats.max_latency.max(latency);
+            stats.late_states += u64::from(latency > Duration::from_millis(50));
+        }
         loop {
             if let Some((next_session, ack)) = guard.pending_clear.take() {
                 return WorkItem::ClearAll { next_session, ack };
@@ -273,13 +322,14 @@ impl<W: WorldProvider> Worker<W> {
                 return WorkItem::Cmd(cmd);
             }
             if let Some(bot_id) = guard.state_order.pop_front()
-                && let Some(state) = guard.states.remove(&bot_id)
+                && let Some((state, queued)) = guard.states.remove(&bot_id)
             {
                 let events = guard.events.remove(&bot_id).unwrap_or_default();
                 return WorkItem::Tick {
                     bot_id,
                     events,
                     state,
+                    queued,
                 };
             }
             // All queued work is drained: notify any sync waiters before sleeping or exiting.

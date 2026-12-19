@@ -18,6 +18,7 @@ struct CliArgs {
     chunk_radius: u32,
     entity_radius: f32,
     reconnect_ms: u64,
+    diagnostics: bool,
 }
 
 fn parse_args() -> Result<Option<CliArgs>, String> {
@@ -27,6 +28,7 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
     let mut chunk_radius = 4u32;
     let mut entity_radius = 64.0f32;
     let mut reconnect_ms = 1000u64;
+    let mut diagnostics = false;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -35,6 +37,7 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
                 print_usage();
                 return Ok(None);
             }
+            "--diagnostics" => diagnostics = true,
             "--socket" => {
                 let v = args.next().ok_or("--socket requires a path")?;
                 socket = Some(PathBuf::from(v));
@@ -87,6 +90,7 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
         chunk_radius,
         entity_radius,
         reconnect_ms,
+        diagnostics,
     }))
 }
 
@@ -101,6 +105,7 @@ fn print_usage() {
            --chunk-radius <n>       Subscribed chunk radius (default: 4)\n\
            --entity-radius <f>      Subscribed entity radius in blocks (default: 64.0)\n\
            --reconnect-ms <n>       Reconnect backoff in ms, 0 to exit on disconnect (default: 1000)\n\
+           --diagnostics            Log cumulative worker statistics every 10s and on disconnect\n\
            -h, --help               Show this help"
     );
 }
@@ -239,10 +244,26 @@ fn run_sessions(
             }
         }
 
-        let reason = gateway
-            .disconnect_rx()
-            .recv()
-            .unwrap_or(DisconnectReason::Closed);
+        let reason = if cfg.diagnostics {
+            loop {
+                let notice = gateway
+                    .disconnect_rx()
+                    .recv_timeout(Duration::from_secs(10));
+                for (idx, stats) in manager.worker_stats().iter().enumerate() {
+                    eprintln!("[engine] worker={idx} {stats:?}");
+                }
+                match notice {
+                    Ok(reason) => break reason,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break DisconnectReason::Closed,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        } else {
+            gateway
+                .disconnect_rx()
+                .recv()
+                .unwrap_or(DisconnectReason::Closed)
+        };
         eprintln!("[engine] disconnected: {reason:?}");
         let _ = gateway.disconnect_and_reset(manager);
 
