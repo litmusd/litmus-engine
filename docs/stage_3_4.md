@@ -1,0 +1,30 @@
+# Stage 3.4 — verification & diagnostics
+
+Scope: measure the worker pool, exercise backpressure and lifecycle faults, choose minimal diagnostics and worker sizing from evidence, then check a disposable Fabric world separately. No controller protocol or new dependencies.
+
+## 3.4.1 — release worker sweep (2026-12-19)
+
+Linux x86-64 KVM, 14 visible CPUs, Rust 1.100.1. Run one configuration per process to avoid carrying allocator history across populations:
+
+```sh
+cargo build --locked --release --example engine_bench
+for n in 1 8 32 64 128; do target/release/examples/engine_bench 4 "$n" 10; done
+for w in 2 8 1; do target/release/examples/engine_bench "$w" 128 10; done
+```
+
+One sweep, nearest-rank p50/p95/p99 in ms per **whole population**, 100 unpaced batches per workload. Includes constructing and routing states, `SharedWorld` snapshots of a real demo SHM slab with four entities, actor ticks, output enqueue and `BotManager::sync`. No socket, rendering, changing world or physics. Idle uses the [2.7 pose](runtime_verification.md) after two warmups. Active uses four dry lanes facing different features (water, centre, lava, wall); one initial plan and nine follow ticks per cycle at fixed positions. Check every bot moves every tick, abort before stuck recovery and verify each stop/result. These are short visible goals, **not** worst-case search, obstacle traversal or live TPS.
+
+| Workers | Bots | Idle ms | Active MoveTo ms | >50 ms idle/active | RSS MiB idle → active¹ | Starts + first tick p50 ms (>50 ms / 10) |
+|---:|---:|---|---|---|---|---|
+| 4 | 1 | 0.59/0.62/0.62 | 0.61/0.63/0.63 | 0/0 | 5 → 7 | 0.65 (0) |
+| 4 | 8 | 1.21/1.38/1.52 | 1.24/1.32/1.63 | 0/0 | 14 → 30 | 1.67 (0) |
+| 4 | 32 | 4.80/4.89/5.02 | 4.81/5.38/7.79 | 0/0 | 45 → 109 | 15.00 (0) |
+| 4 | 64 | 9.58/10.95/11.63 | 9.64/10.38/11.32 | 0/0 | 85 → 213 | 19.78 (0) |
+| 4 | 128 | 19.41/21.48/22.35 | 19.49/21.59/25.64 | 0/0 | 167 → 416 | 55.80 (8) |
+| 2 | 128 | 37.56/38.46/40.11 | 38.43/39.86/40.56 | 0/0 | 167 → 289 | 61.59 (8) |
+| 8 | 128 | 11.15/16.24/16.39 | 13.92/15.99/16.16 | 0/0 | 167 → 423 | 60.63 (8) |
+| 1 | 128 | 74.30/75.12/75.54 | 76.26/81.47/84.93 | 100/100 | 167 → 229 | 89.80 (10) |
+
+¹ `/proc/self/status` VmRSS sampled before abort on cycle 10, not peak, allocation size or leak evidence. With four workers/128 bots, cycle 1 was only 169 MiB. Repeated planner construction, page residency and allocator reuse matter; do not extrapolate from the first cycle or idle slope.
+
+The Stage 2.7 sequential 128-bot idle median was 74.13 ms; four workers cut this to 19.41 ms. Keep four as a starting default: two have less headroom and eight do not solve simultaneous starts. The final column **includes serial synchronous command admission** before the first active batch (at 4/128 admission alone was 4.01 ms first, 35.99 ms median). It overlaps the active samples; don't add the columns. Stagger large command bursts in future controllers. Observe queue pressure and actual worker timings rather than treating the batch median as a capacity guarantee.
