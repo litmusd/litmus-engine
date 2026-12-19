@@ -554,6 +554,81 @@ fn check_held_input(client: &mut LitmusClient, id: u32, name: &str) {
 }
 
 #[test]
+#[ignore = "pauses the entire disposable Fabric server; requires the flat test platform"]
+fn frozen_players_hold_position_between_simulation_steps() {
+    use litmus_engine::ipc::proto::v1::TickMode;
+
+    struct Resume<'a>(&'a Gateway);
+    impl Drop for Resume<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.control_tick(TickMode::Realtime, 0);
+        }
+    }
+
+    with_live_pair(|fixture, manager, _, actions, _| {
+        let resume = Resume(&fixture.gateway);
+        let initial = positions(fixture);
+        for &id in &fixture.ids {
+            actions
+                .send(ActionOutput {
+                    session_id: manager.current_session(),
+                    frame: BotActionBuilder::new(id)
+                        .look_at_angles(0., 0.)
+                        .movement(MovementInput {
+                            forward: 1.,
+                            ..Default::default()
+                        })
+                        .build(),
+                })
+                .unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while positions(fixture)
+            .iter()
+            .zip(initial)
+            .any(|(z, start)| *z < start + 1.)
+        {
+            assert!(Instant::now() < deadline, "players never started walking");
+        }
+        let control = |mode| {
+            fixture
+                .gateway
+                .control_tick(mode, u32::from(mode == TickMode::Step))
+                .unwrap()
+        };
+        assert!(control(TickMode::Frozen).frozen);
+        // A list request is served on the server thread. Sample past the tick
+        // boundary, with forward still held and no actor issuing a stop.
+        let stable = || {
+            positions(fixture);
+            let held = positions(fixture);
+            for _ in 0..5 {
+                assert_eq!(positions(fixture), held);
+            }
+            held
+        };
+        let before = stable();
+        assert!(control(TickMode::Step).frozen);
+        let after = stable();
+        for i in 0..2 {
+            let delta = after[i] - before[i];
+            assert!(
+                (0.1..0.3).contains(&delta),
+                "expected one walking tick, got {delta}"
+            );
+        }
+        assert!(!control(TickMode::Realtime).frozen);
+        drop(resume);
+        for _ in 0..5 {
+            positions(fixture);
+        }
+        let resumed = positions(fixture);
+        assert!((0..2).all(|i| resumed[i] > after[i] + 0.5));
+        eprintln!("frozen={before:?} stepped={after:?} resumed={resumed:?}");
+    });
+}
+
+#[test]
 #[ignore = "requires an empty disposable SHM-enabled Fabric world with a flat test platform"]
 fn exclusive_controller_disconnect_stops_both_bots() {
     with_live_pair(|fixture, manager, cfg, actions, _events| {
