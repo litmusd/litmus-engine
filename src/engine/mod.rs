@@ -146,27 +146,22 @@ pub struct Router {
 
 impl Router {
     pub fn route_events(&self, batch: BotEventBatch) -> bool {
-        let Some(idx) = self.worker_for(BotId(batch.bot_id)) else {
-            return false;
-        };
-        self.inboxes[idx].push_events(batch);
-        true
+        self.route(BotId(batch.bot_id), |inbox| inbox.push_events(batch))
     }
 
     pub fn route_state(&self, input: StateInput) -> bool {
-        let Some(idx) = self.worker_for(BotId(input.state.bot_id)) else {
-            return false;
-        };
-        self.inboxes[idx].push_state(input);
-        true
+        self.route(BotId(input.state.bot_id), |inbox| inbox.push_state(input))
     }
 
-    fn worker_for(&self, bot_id: BotId) -> Option<usize> {
-        self.routes
-            .read()
-            .expect("route table poisoned")
-            .get(&bot_id)
-            .copied()
+    fn route(&self, bot_id: BotId, enqueue: impl FnOnce(&WorkerInbox)) -> bool {
+        // Keep lookup and enqueue on the same side of removal/session rotation.
+        // Lifecycle writers never wait for a worker while holding this lock.
+        let routes = self.routes.read().expect("route table poisoned");
+        let Some(&idx) = routes.get(&bot_id) else {
+            return false;
+        };
+        enqueue(&self.inboxes[idx]);
+        true
     }
 }
 
@@ -181,6 +176,9 @@ pub struct BotManager {
 }
 
 impl BotManager {
+    /// Keep both bounded outputs draining (or drop their receivers), including
+    /// during synchronous commands, disconnect and shutdown. Workers never drop
+    /// terminal events or stop frames to make space for newer outputs.
     pub fn new<W: WorldProvider>(
         config: EngineConfig,
         world: Arc<W>,

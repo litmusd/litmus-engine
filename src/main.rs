@@ -1,7 +1,6 @@
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -177,10 +176,31 @@ fn run(cfg: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     )
     .map_err(|err| format!("failed to initialize bot manager: {err:?}"))?;
 
+    // A worker may emit terminal events while this thread is waiting for RPCs
+    // or disconnect acknowledgements. Keep draining through manager shutdown.
+    let logger = thread::Builder::new()
+        .name("litmus-event-log".into())
+        .spawn(move || {
+            for event in events_rx {
+                log_event(&event);
+            }
+        })?;
+    let result = run_sessions(&cfg, &world, actions_rx, &mut manager);
+    manager.shutdown();
+    logger.join().map_err(|_| "event logger panicked")?;
+    result
+}
+
+fn run_sessions(
+    cfg: &CliArgs,
+    world: &Arc<SharedWorld>,
+    actions_rx: mpsc::Receiver<litmus_engine::engine::ActionOutput>,
+    manager: &mut BotManager,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut gateway = Gateway::new(
         actions_rx,
         manager.session_id(),
-        Arc::clone(&world),
+        Arc::clone(world),
         manager.router(),
     );
     let gw_cfg = GatewayConfig::new(&cfg.socket, &cfg.token);
@@ -196,11 +216,11 @@ fn run(cfg: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
                     auth.mc_version,
                     auth.dimensions.len()
                 );
-                match attach_existing_bots(&gateway, &mut manager, &cfg) {
+                match attach_existing_bots(&gateway, manager, cfg) {
                     Ok(n) => eprintln!("[engine] attached {n} existing bot(s)"),
                     Err(err) => {
                         eprintln!("[engine] failed to attach bots: {err}");
-                        let _ = gateway.disconnect_and_reset(&mut manager);
+                        let _ = gateway.disconnect_and_reset(manager);
                         if cfg.reconnect_ms == 0 {
                             return Err(err);
                         }
@@ -212,8 +232,6 @@ fn run(cfg: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
             Err(err) => {
                 eprintln!("[engine] connect failed: {err}");
                 if cfg.reconnect_ms == 0 {
-                    gateway.shutdown();
-                    manager.shutdown();
                     return Err(err.into());
                 }
                 thread::sleep(Duration::from_millis(cfg.reconnect_ms));
@@ -221,26 +239,12 @@ fn run(cfg: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        // Pump engine events until disconnect is reported.
-        let reason = loop {
-            while let Ok(ev) = events_rx.try_recv() {
-                log_event(&ev);
-            }
-            match gateway
-                .disconnect_rx()
-                .recv_timeout(Duration::from_millis(50))
-            {
-                Ok(reason) => break reason,
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break DisconnectReason::Closed,
-            }
-        };
-
+        let reason = gateway
+            .disconnect_rx()
+            .recv()
+            .unwrap_or(DisconnectReason::Closed);
         eprintln!("[engine] disconnected: {reason:?}");
-        let _ = gateway.disconnect_and_reset(&mut manager);
-        while let Ok(ev) = events_rx.try_recv() {
-            log_event(&ev);
-        }
+        let _ = gateway.disconnect_and_reset(manager);
 
         if cfg.reconnect_ms == 0 || matches!(reason, DisconnectReason::ServerShutdown(_)) {
             break;
@@ -249,7 +253,6 @@ fn run(cfg: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     gateway.shutdown();
-    manager.shutdown();
     Ok(())
 }
 

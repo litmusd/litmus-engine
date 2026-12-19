@@ -743,6 +743,80 @@ fn disconnect_rotates_session_and_shutdown_is_idempotent() {
 }
 
 #[test]
+fn flood_disconnect_reuse_and_shutdown_with_one_slot_outputs() {
+    let (atx, arx) = mpsc::sync_channel(1);
+    let (etx, erx) = mpsc::sync_channel(1);
+    let mut mgr = BotManager::new(
+        EngineConfig::default(),
+        Arc::new(SyntheticWorld::corridor()),
+        atx,
+        etx,
+    )
+    .unwrap();
+    let router = mgr.router();
+    let actions = std::thread::spawn(move || arx.into_iter().count());
+    let events = std::thread::spawn(move || erx.into_iter().collect::<Vec<_>>());
+    let mut expected = HashMap::new();
+    for round in 1..=5 {
+        let mut handles = Vec::new();
+        for id in 1..=32 {
+            let handle = mgr.add_bot(BotId(id)).unwrap();
+            handles.push(handle);
+            expected.insert(handle.actor_gen, handle.bot_id);
+            assert!(router.route_state(state_input(id, 1, Advancement::Realtime)));
+        }
+        mgr.sync();
+        for handle in handles {
+            mgr.send_command(BotCommand::Start {
+                handle,
+                epoch: mgr.query_epoch(handle.bot_id).unwrap(),
+                request: wait_req(1200),
+            })
+            .unwrap();
+        }
+        // No states while events pile up. Then route a burst of skipped ticks
+        // concurrently with teardown and reuse the same ids next session.
+        for tick in 2..=100 {
+            for id in 1..=32 {
+                assert!(router.route_events(damage_batch(id, tick)));
+            }
+        }
+        std::thread::scope(|scope| {
+            let (tx, rx) = mpsc::sync_channel(0);
+            let r = router.clone();
+            scope.spawn(move || {
+                for tick in 101..=200 {
+                    for id in 1..=32 {
+                        r.route_state(state_input(id, tick, Advancement::Realtime));
+                    }
+                    if tick == 101 {
+                        tx.send(()).unwrap();
+                    }
+                }
+            });
+            rx.recv().unwrap();
+            if round == 5 {
+                mgr.shutdown();
+            } else {
+                assert_eq!(mgr.on_disconnect().unwrap(), round + 1);
+            }
+        });
+        assert!(!router.route_state(state_input(1, 201, Advancement::Realtime)));
+    }
+    assert!(actions.join().unwrap() >= 32);
+    for ev in events.join().unwrap() {
+        assert_eq!(expected.remove(&ev.actor_gen), Some(ev.bot_id));
+        assert!(matches!(
+            ev.result.unwrap().status,
+            OperationStatus::Interrupted(
+                InterruptReason::ControllerStop | InterruptReason::DamageTaken
+            )
+        ));
+    }
+    assert!(expected.is_empty());
+}
+
+#[test]
 fn dropped_output_receivers_do_not_panic_workers() {
     let (mut mgr, actions_rx, events_rx, _) = setup(2);
     let router = mgr.router();

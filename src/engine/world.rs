@@ -381,6 +381,55 @@ mod tests {
     }
 
     #[test]
+    fn recycled_floor_disappears_across_busy_workers_before_unmap_arrives() {
+        let mut slab = TestShmSlab::create("busy", 4);
+        slab.write_solid_floor_slot(0, 2, SectionKey::new(0, 0, 3, 0), 15);
+        let world = Arc::new(SharedWorld::default());
+        world.attach_shm(slab.open_arena(), &["minecraft:overworld".into()]);
+        let (atx, _actions) = mpsc::sync_channel(64);
+        let (etx, _events) = mpsc::sync_channel(64);
+        let mut mgr = BotManager::new(EngineConfig::default(), world, atx, etx).unwrap();
+        let router = mgr.router();
+        let handles: Vec<_> = (1..=16).map(|id| mgr.add_bot(BotId(id)).unwrap()).collect();
+        let scan = |tick| {
+            for h in &handles {
+                assert!(router.route_state(bot_state(h.bot_id.0, tick, 0., 35.)));
+            }
+        };
+        scan(1);
+        mgr.sync();
+        let start = |h: crate::engine::BotHandle| {
+            mgr.send_command(BotCommand::Start {
+                handle: h,
+                epoch: mgr.query_epoch(h.bot_id).unwrap(),
+                request: OperationRequest::MoveTo(MoveToRequest::walking(BlockPos::new(2, 64, 5))),
+            })
+        };
+        for &h in &handles {
+            start(h).unwrap();
+            mgr.send_command(BotCommand::Abort {
+                handle: h,
+                epoch: mgr.query_epoch(h.bot_id).unwrap(),
+            })
+            .unwrap();
+        }
+        scan(2);
+        // The racing tick may legitimately see either generation. No mirror
+        // update: every scan submitted *after* recycling must reject the floor.
+        slab.recycle_slot(0, 4);
+        scan(3);
+        mgr.sync();
+        for h in handles {
+            assert_eq!(
+                start(h),
+                Err(CommandError::Start(StartError::Rejected(
+                    OperationRejection::TargetNotVisible
+                )))
+            );
+        }
+    }
+
+    #[test]
     fn recycled_shm_slot_and_detached_world_never_leak_stale_terrain() {
         let mut slab = TestShmSlab::create("recycle", 4);
         let floor_key = SectionKey::new(0, 0, 3, 0);

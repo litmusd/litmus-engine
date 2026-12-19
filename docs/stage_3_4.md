@@ -28,3 +28,11 @@ One sweep, nearest-rank p50/p95/p99 in ms per **whole population**, 100 unpaced 
 ¹ `/proc/self/status` VmRSS sampled before abort on cycle 10, not peak, allocation size or leak evidence. With four workers/128 bots, cycle 1 was only 169 MiB. Repeated planner construction, page residency and allocator reuse matter; do not extrapolate from the first cycle or idle slope.
 
 The Stage 2.7 sequential 128-bot idle median was 74.13 ms; four workers cut this to 19.41 ms. Keep four as a starting default: two have less headroom and eight do not solve simultaneous starts. The final column **includes serial synchronous command admission** before the first active batch (at 4/128 admission alone was 4.01 ms first, 35.99 ms median). It overlaps the active samples; don't add the columns. Stagger large command bursts in future controllers. Observe queue pressure and actual worker timings rather than treating the batch median as a capacity guarantee.
+
+## 3.4.2 — fault injection
+
+`cargo test --locked --release --lib engine:: -- --nocapture` passed all 14 tests in ten consecutive runs. Debug engine tests and all-target strict Clippy passed. Added:
+
+- Five sessions of 32 concurrent operations on four workers, 99 event batches per bot before states resume, skipped ticks, flooding through teardown, ID reuse and one-slot drained outputs. All 160 operations finalize once. Route lookup now holds the read guard through enqueue so removal cannot split them. The host drains events on a dedicated thread even during RPCs and reset; library callers must drain or drop both bounded output receivers.
+- Sixteen bots on four workers lose sight of a recycled floor by the first scan submitted after invalidation, without a mirror update. This does not assert an atomic snapshot during the racing scan.
+- A non-reading UDS peer, 4 MiB outbound frame and 100 ms write timeout force transport teardown. After reconnect an injected old-session movement is discarded before the new stop. Notification → reset, re-auth, SHM attach and fresh stop receipt took 0.54–1.00 ms on the local mock peer (excludes detection, retry backoff and resubscription). The writer now checks shutdown even with a continually populated queue. The existing reused-ID test gates the first tick on registration instead of racing it.

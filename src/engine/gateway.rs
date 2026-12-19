@@ -465,7 +465,7 @@ fn spawn_action_writer(
     thread::Builder::new()
         .name("litmus-gateway-writer".to_string())
         .spawn(move || {
-            loop {
+            while !stop.load(Ordering::Acquire) {
                 match actions_rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(action) => {
                         if action.session_id != session_id.load(Ordering::Acquire) {
@@ -486,11 +486,7 @@ fn spawn_action_writer(
                             dead.shutdown_socket();
                         }
                     }
-                    Err(RecvTimeoutError::Timeout) => {
-                        if stop.load(Ordering::Acquire) {
-                            break;
-                        }
-                    }
+                    Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
             }
@@ -1015,6 +1011,7 @@ mod tests {
         let shm_info1 = shm.info();
         let shm_info2 = shm.info();
 
+        let (first_tx, first_rx) = mpsc::sync_channel::<()>(1);
         let (peer_drop_tx, peer_drop_rx) = mpsc::sync_channel::<()>(1);
         let (peer_s2_tick_tx, peer_s2_tick_rx) = mpsc::sync_channel::<()>(1);
 
@@ -1022,6 +1019,7 @@ mod tests {
             // Session 1: auth, send tick 1, wait for signal, then send ServerShutdown & close.
             {
                 let mut s1 = accept_and_auth(&listener, shm_info1);
+                first_rx.recv().unwrap();
                 push_frame(&mut s1, MessageType::BotTickState, &tick_state(1, 10));
                 peer_drop_rx.recv().unwrap();
                 push_frame(
@@ -1068,6 +1066,7 @@ mod tests {
         // Session 1
         gw.connect(&cfg, mgr.current_session()).unwrap();
         let h1 = mgr.add_bot(BotId(1)).unwrap();
+        first_tx.send(()).unwrap();
         let _exec1 = wait_for_start(&mgr, h1, OperationRequest::Wait(WaitRequest { ticks: 50 }));
 
         // Trigger server shutdown on session 1.
@@ -1121,6 +1120,68 @@ mod tests {
         assert_eq!(action.bot_id, 1);
         assert!(action.has_movement && action.forward == 0.0);
 
+        gw.shutdown();
+        mgr.shutdown();
+    }
+
+    #[test]
+    fn stalled_write_disconnects_and_reconnect_rejects_queued_old_actions() {
+        let sock = TempSocket::new("blocked");
+        let shm = TempShm::create("blocked");
+        let listener = UnixListener::bind(&sock.path).unwrap();
+        let info = shm.info();
+        let peer = thread::spawn(move || {
+            // Keep the first peer alive but never read another byte from it.
+            let _stalled = accept_and_auth(&listener, info.clone());
+            let mut fresh = accept_and_auth(&listener, info);
+            fresh
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let frame = read_frame(&mut fresh).unwrap();
+            assert_eq!(frame.msg_type, MessageType::BotActionFrame);
+            v1::BotActionFrame::decode(frame.payload.as_slice()).unwrap()
+        });
+        let world = Arc::new(SharedWorld::default());
+        let (tx, rx) = mpsc::sync_channel(16);
+        let (etx, _events) = mpsc::sync_channel(16);
+        let mut mgr =
+            BotManager::new(EngineConfig::default(), Arc::clone(&world), tx.clone(), etx).unwrap();
+        let mut gw = Gateway::new(rx, mgr.session_id(), world, mgr.router());
+        let mut cfg = GatewayConfig::new(&sock.path, "secret-test-token");
+        cfg.write_timeout = Duration::from_millis(100);
+        gw.connect(&cfg, 1).unwrap();
+        let action = |session_id, forward| ActionOutput {
+            session_id,
+            frame: v1::BotActionFrame {
+                bot_id: 1,
+                has_movement: true,
+                forward,
+                ..Default::default()
+            },
+        };
+        // Exceed the socket send buffer without blocking this test thread on send.
+        let mut large = action(1, 1.);
+        large.frame.discrete_actions.push(v1::DiscreteAction {
+            action: Some(v1::discrete_action::Action::SendChat(v1::SendChat {
+                text: "x".repeat(4 << 20),
+            })),
+        });
+        tx.send(large).unwrap();
+        gw.disconnect_rx()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        let start = std::time::Instant::now();
+        let new_session = gw.disconnect_and_reset(&mut mgr).unwrap();
+        gw.connect(&cfg, new_session).unwrap();
+        tx.send(action(1, 1.)).unwrap();
+        tx.send(action(new_session, 0.)).unwrap();
+        let received = peer.join().unwrap();
+        assert_eq!(received.bot_id, 1);
+        assert!(received.has_movement && received.forward == 0.);
+        eprintln!(
+            "test peer disconnect notification to fresh stop: {:?}",
+            start.elapsed()
+        );
         gw.shutdown();
         mgr.shutdown();
     }
