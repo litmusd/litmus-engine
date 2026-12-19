@@ -1,13 +1,13 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume at [Stage 3.5.4 — empty-section updates](docs/stage_3_plan.md#later-stage-3-work).** Investigate `TargetNotVisible` at y=64. Stages 3.5.1–3.5.3 are verified on disposable Fabric. Lethal damage preserves logical identity (Option A); respawn is explicit. Stage 4 and the Go backend have not started.
+**Resume at [Stage 3.5.5 — interactive verification](docs/stage_3_plan.md#later-stage-3-work).** Stages 3.5.1–3.5.4 are verified on disposable Fabric. Newly populated sections now reach the Rust mirror without reconnecting. Lethal damage preserves logical identity (Option A); respawn is explicit. Stage 4 and the Go backend have not started.
 
 | Status | Where to start |
 | --- | --- |
 | Shipped in the checkout | Stage 1–2 single-bot runtime & `vision_preview`; Stage 3.1–3.3 concurrent `BotManager`, `WorkerPool`, `SharedWorld`, split UDS `Gateway`, and `src/main.rs` (`src/engine/`). See [implementation map](#what-is-implemented). |
-| Latest verification | [Stage 3.5.3](docs/stage_3_plan.md#353-death-despawn-and-respawn): 139 Rust offline tests, 15 Java core tests, 4 live engine tests and 13 [live swim tests](docs/stage_3_5_2.md). A separate sealed-bank probe stopped at exactly 400 elapsed ticks. |
+| Latest verification | [Stage 3.5.4](docs/stage_3_5_4.md): 140 Rust offline tests, 18 Java core tests, 1 live section test, 4 [live engine tests](docs/stage_3_plan.md#353-death-despawn-and-respawn) and 13 [live swim tests](docs/stage_3_5_2.md). A separate sealed-bank probe stopped at exactly 400 elapsed ticks. |
 | Earlier evidence | [Stage 3.4 worker sweep and live findings](docs/stage_3_4.md); [3.5.1 exclusive control and disconnect cleanup](docs/stage_3_plan.md#351-execution-note). Keep four workers by default. One authenticated connection controls all bots; no observers. |
-| Remaining Stage 3 work | 3.5.4 empty-section updates → 3.5.5 interactive checks and regressions. See the [remaining plan](docs/stage_3_plan.md#later-stage-3-work). |
+| Remaining Stage 3 work | 3.5.5 interactive checks and regressions. See the [remaining plan](docs/stage_3_plan.md#later-stage-3-work). |
 
 ### Runtime execution note
 
@@ -22,13 +22,13 @@
 ## Start here in a new harness
 
 1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
-2. Check both repositories. Stage 3.5.3 requires **both** `litmus-engine` `7a2b4ac` and `litmus-mods` `fb92400`. Both were local commits at handoff. From `litmus-engine`, check `git merge-base --is-ancestor 7a2b4ac HEAD` and `git -C ../litmus-mods merge-base --is-ancestor fb92400 HEAD`. If either fails, verify the checkout before testing. No schema change was needed.
+2. Check both repositories. Stage 3.5.4 uses the Stage 3.5.3 engine runtime (`7a2b4ac` or later) plus `tests/live_sections.rs` and **requires the updated server** `litmus-mods` `034a763` or later. From `litmus-engine`, check `git merge-base --is-ancestor 7a2b4ac HEAD` and `git -C ../litmus-mods merge-base --is-ancestor 034a763 HEAD`. If either fails, verify the checkout before testing. No schema change was needed.
 3. Inspect `git status -sb`, `git diff` and `git diff --cached` in each affected repository. At handoff, `src/action/locomotion.rs` and `src/nav/astar.rs` had unrelated unstaged formatting changes; `../litmus-mods/eula=true` was untracked. Preserve them and any newer user changes.
 4. The disposable test server was stopped. Do not assume the existing dev server is disposable or has the new mod. Use a separate server directory, world, socket, SHM path and temporary token. A Gradle working-directory override alone previously failed to isolate the world. For lifecycle tests start from the [two-bot fixture](docs/stage_3_4.md#repeatable-two-bot-smoke-test), not the swim pools. Do not run the engine and preview against the same server simultaneously.
 
 **Copyable opening prompt:**
 
-> Resume Stage 3.5.4 only. Read the workspace and repository AGENTS.md, litmus-engine/HANDOFF.md, docs/stage_3_plan.md and the y=64 finding in docs/stage_3_4.md. Compare adding a platform to an observed empty section versus a prepopulated section on a disposable server. Trace SHM publication, client mapping and sight lines before proposing a fix. Preserve unrelated changes.
+> Resume Stage 3.5.5 only. Read the workspace and repository AGENTS.md, litmus-engine/HANDOFF.md, docs/stage_3_plan.md and the verification checklist in examples/vision_preview/README.md. Use isolated disposable fixtures for interactive checks and live regressions, including the fresh empty-section fixture in docs/stage_3_5_4.md. Distinguish automated evidence from interactive checks and record unresolved cases before Stage 4. Preserve unrelated changes.
 
 ## What we're building and why
 

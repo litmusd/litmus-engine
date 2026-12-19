@@ -381,6 +381,79 @@ mod tests {
     }
 
     #[test]
+    fn empty_to_mapped_floor_requires_a_valid_generation_and_a_personal_view() {
+        use crate::vision::{FLAG_EMPTY, NavCell};
+
+        let mut slab = TestShmSlab::create("empty_to_mapped", 1);
+        let world = SharedWorld::default();
+        world.attach_shm(slab.open_arena(), &["minecraft:overworld".into()]);
+        let publish = |entry| {
+            world
+                .ingest_shm_batch(&v1::ShmSectionBatch {
+                    sections: vec![entry],
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        let empty = v1::ShmSectionEntry {
+            section_y: 4,
+            slot_index: -1,
+            flags: FLAG_EMPTY,
+            ..Default::default()
+        };
+        assert_eq!(publish(empty).empty, 1);
+        let mut facing = BotActor::new(BotId(1));
+        let mut away = BotActor::new(BotId(2));
+        let observe = |actor: &mut BotActor, tick, yaw| {
+            let mut input = bot_state(actor.id().0, tick, yaw, 22.);
+            input.state.y = 65.;
+            input.state.z = -0.5;
+            world.tick_actor(actor, input.state, input.advancement);
+        };
+        let floor = BlockPos::new(2, 64, 4);
+        let start = |actor: &mut BotActor| {
+            actor.start_operation(
+                actor.control_epoch(),
+                OperationRequest::MoveTo(MoveToRequest::walking(floor.offset(0, 1, 0))),
+            )
+        };
+        let hidden = Err(StartError::Rejected(OperationRejection::TargetNotVisible));
+        observe(&mut facing, 1, 0.);
+        observe(&mut away, 1, 180.);
+        assert_eq!(start(&mut facing), hidden);
+        let remembered = away.perception_debug().unwrap().fog.get(2, 64, 4);
+
+        slab.write_solid_floor_slot(0, 4, SectionKey::new(0, 0, 4, 0), 0);
+        let mut mapped = v1::ShmSectionEntry {
+            section_y: 4,
+            data_offset: slab.masks_offset as u64,
+            data_size: MASK_PLANE_BYTES as u32,
+            generation: 2,
+            ..Default::default()
+        };
+        assert_eq!(publish(mapped).failures.len(), 1);
+        observe(&mut facing, 2, 0.);
+        assert_eq!(start(&mut facing), hidden);
+        mapped.generation = 4;
+        assert_eq!(publish(mapped).mapped, 1);
+        assert_eq!(start(&mut facing), hidden); // Publishing alone isn't seeing.
+        observe(&mut facing, 3, 0.);
+        observe(&mut away, 3, 180.);
+        assert_eq!(
+            facing.perception_debug().unwrap().fog.get(2, 64, 4),
+            NavCell::Solid
+        );
+        assert_eq!(
+            away.perception_debug().unwrap().fog.get(2, 64, 4),
+            remembered
+        );
+        assert_eq!(start(&mut away), hidden);
+        start(&mut facing).unwrap();
+        observe(&mut away, 4, 0.);
+        start(&mut away).unwrap();
+    }
+
+    #[test]
     fn recycled_floor_disappears_across_busy_workers_before_unmap_arrives() {
         let mut slab = TestShmSlab::create("busy", 4);
         slab.write_solid_floor_slot(0, 2, SectionKey::new(0, 0, 3, 0), 15);

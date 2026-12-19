@@ -1,6 +1,6 @@
 # Stage 3 — Engine runtime and infrastructure
 
-**Stage 3.1–3.3 implemented; [3.4 findings](stage_3_4.md) recorded; 3.5.1 exclusive control, [3.5.2 swimming](stage_3_5_2.md) and 3.5.3 explicit respawn verified on Fabric (2026-12-19).** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+**Stage 3.1–3.3 implemented; [3.4 findings](stage_3_4.md) recorded; 3.5.1 exclusive control, [3.5.2 swimming](stage_3_5_2.md), 3.5.3 explicit respawn and [3.5.4 empty-section updates](stage_3_5_4.md) verified on Fabric (through 2026-12-20).** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
 
 The earlier synchronous 3.1–3.2 prototype in `src/engine/` (`ActorSlot`, `PendingControl`, `Owners`, and the 5-state `Supervisor` FSM) has been replaced by the simpler **Worker Pool + Thin Bot Manager** implementation (`src/engine/{mod,worker,tests}.rs`). Stages 1–2 (`BotActor`, operations, reflexes, vision, navigation, and `vision_preview`) remain unchanged.
 
@@ -118,9 +118,12 @@ litmus-server (UDS)
 
 **Self-review:** unified registry/queue cleanup on removal and tested a duplicate respawn bundled with movement. The preview countdown test still expected the old deadline; corrected and reran. 139 Rust offline tests, 15 release engine tests, doc tests (none), strict all-target Clippy, release host and preview, CLI help, ASCII smoke, 15 Java core tests and Fabric build passed. Cargo and Gradle supplied verification where LSP was inconclusive. The separate swim suite passed 13/13 including ten original deep crossings. Live checks used the development server, not a production remapped installation.
 
+## 3.5.4 Empty-section updates
+
+[Reproduced and verified](stage_3_5_4.md). Java now invalidates sent keys for sections with no slot to patch and retries failed allocations through bounded streaming. A platform added at y=64 was visible and walkable without reconnecting. The second bot faced away and did not learn the platform. No Rust production or protocol changes.
+
 ## Later Stage 3 work
 
-- **3.5.4 — Empty-section updates:** reproduce `TargetNotVisible` when adding a platform to a previously empty section at y=64. Compare a prepopulated section, SHM publication, client mapping and actual sight lines before attributing the failure to the server.
 - **3.5.5 — Interactive verification:** finish the [preview checklist](../examples/vision_preview/README.md#verification) and rerun the live regressions on their respective fixtures. Record any unresolved failures before Stage 4.
 
 ## Outside Stage 3
