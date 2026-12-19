@@ -1,6 +1,6 @@
 # Stage 3 — Engine runtime and infrastructure
 
-**Stage 3.1–3.3 implemented; [3.4 findings](stage_3_4.md) recorded; 3.5.1 exclusive control, [3.5.2 swimming](stage_3_5_2.md), 3.5.3 explicit respawn and [3.5.4 empty-section updates](stage_3_5_4.md) verified on Fabric (through 2026-12-20).** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+**Stage 3.1–3.3 implemented; [3.4 findings](stage_3_4.md) recorded; 3.5.1 exclusive control, [3.5.2 swimming](stage_3_5_2.md), 3.5.3 explicit respawn, [3.5.4 empty-section updates](stage_3_5_4.md) and [3.5.5 scripted interactive acceptance](stage_3_5_5.md) verified on Fabric (through 2026-12-20).** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
 
 The earlier synchronous 3.1–3.2 prototype in `src/engine/` (`ActorSlot`, `PendingControl`, `Owners`, and the 5-state `Supervisor` FSM) has been replaced by the simpler **Worker Pool + Thin Bot Manager** implementation (`src/engine/{mod,worker,tests}.rs`). Stages 1–2 (`BotActor`, operations, reflexes, vision, navigation, and `vision_preview`) remain unchanged.
 
@@ -124,7 +124,7 @@ litmus-server (UDS)
 
 ## Later Stage 3 work
 
-- **3.5.5 — Interactive verification:** finish the [preview checklist](../examples/vision_preview/README.md#verification) and rerun the live regressions on their respective fixtures. Record any unresolved failures before Stage 4.
+**3.5.5 — Interactive verification completed.** The [acceptance report](stage_3_5_5.md) records PTY results, before/after live soaks, pressure limits and the final regression pass. Managed players now freeze between simulation steps, preview exit checks despawn acknowledgement, and unsupported lava lift uses held jump. The [preview checklist](../examples/vision_preview/README.md#verification) remains reusable for manual review. Start Stage 4 with design review of a local scripted controller; do not treat the offline sweep as a live capacity guarantee.
 
 ## Outside Stage 3
 

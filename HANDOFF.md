@@ -1,13 +1,13 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume at [Stage 3.5.5 — interactive verification](docs/stage_3_plan.md#later-stage-3-work).** Stages 3.5.1–3.5.4 are verified on disposable Fabric. Newly populated sections now reach the Rust mirror without reconnecting. Lethal damage preserves logical identity (Option A); respawn is explicit. Stage 4 and the Go backend have not started.
+**Resume with [Stage 4 — controller interface](#stage-4--controller-interface) design review.** [Stage 3.5.5](docs/stage_3_5_5.md) completed the Stage 3 verification matrix on disposable Fabric, including scripted interactive checks and two 30-minute sessions. No Stage 4 implementation or Go backend yet.
 
 | Status | Where to start |
 | --- | --- |
 | Shipped in the checkout | Stage 1–2 single-bot runtime & `vision_preview`; Stage 3.1–3.3 concurrent `BotManager`, `WorkerPool`, `SharedWorld`, split UDS `Gateway`, and `src/main.rs` (`src/engine/`). See [implementation map](#what-is-implemented). |
-| Latest verification | [Stage 3.5.4](docs/stage_3_5_4.md): 140 Rust offline tests, 18 Java core tests, 1 live section test, 4 [live engine tests](docs/stage_3_plan.md#353-death-despawn-and-respawn) and 13 [live swim tests](docs/stage_3_5_2.md). A separate sealed-bank probe stopped at exactly 400 elapsed ticks. |
+| Latest verification | [Stage 3.5.5](docs/stage_3_5_5.md): 141 Rust offline tests, 18 Java core tests, 1 live section test, 5 live engine tests and 14 swim/lava tests. Patched soak: 1,141 operations with no missing HUD ticks. Human usability and production deployment are not certified. |
 | Earlier evidence | [Stage 3.4 worker sweep and live findings](docs/stage_3_4.md); [3.5.1 exclusive control and disconnect cleanup](docs/stage_3_plan.md#351-execution-note). Keep four workers by default. One authenticated connection controls all bots; no observers. |
-| Remaining Stage 3 work | 3.5.5 interactive checks and regressions. See the [remaining plan](docs/stage_3_plan.md#later-stage-3-work). |
+| Stage 4 considerations | Stagger command bursts (4 workers, 128 simultaneous starts: 8/10 over 50 ms offline). Keep logical identity across death with explicit respawn. Reject stale commands. |
 
 ### Runtime execution note
 
@@ -22,13 +22,13 @@
 ## Start here in a new harness
 
 1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
-2. Check both repositories. Stage 3.5.4 uses the Stage 3.5.3 engine runtime (`7a2b4ac` or later) plus `tests/live_sections.rs` and **requires the updated server** `litmus-mods` `034a763` or later. From `litmus-engine`, check `git merge-base --is-ancestor 7a2b4ac HEAD` and `git -C ../litmus-mods merge-base --is-ancestor 034a763 HEAD`. If either fails, verify the checkout before testing. No schema change was needed.
+2. Check both repositories. From `litmus-engine`, check `git merge-base --is-ancestor 4897da6 HEAD` and `git -C ../litmus-mods merge-base --is-ancestor 3e67303 HEAD` for the 3.5.5 code and regressions. If either fails, verify the checkout before testing. Use the updated server for managed-player freeze and held lava lift. No schema change was needed.
 3. Inspect `git status -sb`, `git diff` and `git diff --cached` in each affected repository. At handoff, `src/action/locomotion.rs` and `src/nav/astar.rs` had unrelated unstaged formatting changes; `../litmus-mods/eula=true` was untracked. Preserve them and any newer user changes.
-4. The disposable test server was stopped. Do not assume the existing dev server is disposable or has the new mod. Use a separate server directory, world, socket, SHM path and temporary token. A Gradle working-directory override alone previously failed to isolate the world. For lifecycle tests start from the [two-bot fixture](docs/stage_3_4.md#repeatable-two-bot-smoke-test), not the swim pools. Do not run the engine and preview against the same server simultaneously.
+4. The disposable test servers were stopped. Do not assume the existing dev server is disposable or has the new mod. Use a separate server directory, world, socket, SHM path and temporary token. A Gradle working-directory override alone previously failed to isolate the world. For lifecycle tests start from the [two-bot fixture](docs/stage_3_4.md#repeatable-two-bot-smoke-test), not the swim pools. Do not run the engine and preview against the same server simultaneously.
 
 **Copyable opening prompt:**
 
-> Resume Stage 3.5.5 only. Read the workspace and repository AGENTS.md, litmus-engine/HANDOFF.md, docs/stage_3_plan.md and the verification checklist in examples/vision_preview/README.md. Use isolated disposable fixtures for interactive checks and live regressions, including the fresh empty-section fixture in docs/stage_3_5_4.md. Distinguish automated evidence from interactive checks and record unresolved cases before Stage 4. Preserve unrelated changes.
+> Plan Stage 4 only. Read the workspace and repository AGENTS.md, litmus-engine/HANDOFF.md and docs/stage_3_5_5.md. Inspect the current manager, actor and gateway interfaces. Propose a minimal local scripted controller and typed commands, observations and results to demonstrate start, redirection, interruption and cancellation without an LLM. Keep the external wire contract separate and wait for design approval. Preserve unrelated changes.
 
 ## What we're building and why
 
@@ -64,7 +64,7 @@ target/release/examples/vision_preview --demo --once --ascii
 
 Stage 2.7 baseline: **120 tests passed**, including 28 runtime unit tests and 21 previewer tests. `--all-targets` matters because some tests live inside the example. Doc tests, Clippy, release preview build and offline smoke checks passed. The workspace has pre-existing formatting differences; format touched code without sweeping unrelated files. See [benchmark commands and timing boundaries](docs/runtime_verification.md#repeat-measurements-and-single-actor-soak) before comparing results.
 
-### Outstanding live checks
+### Repeating the live checks
 
 See [the previewer guide](examples/vision_preview/README.md) for details. In an interactive terminal, set `LITMUS_AUTH_TOKEN` securely and substitute a running SHM-enabled server's socket and bot name:
 

@@ -2,7 +2,7 @@
 
 The live preview runs fixed paths and dynamic `MoveTo` through the Stage 2 Bot Actor. Both use only personal fog. No LLM is required. The offline `--demo` remains a free camera. Non-interactive live captures do not send movement or reflex controls.
 
-Stop `litmus-engine` and other IPC clients first. A live preview takes the server's only controller slot, even when previewing just one bot. A second login gets `409`; disconnecting the controller clears held inputs for all bots. Offline `--demo` needs no connection.
+Stop `litmus-engine` and other IPC clients first. A live preview takes the server's only controller slot, even when previewing just one bot. A second login gets `409`; disconnecting the controller clears held inputs for all bots. Offline `--demo` needs no connection. With `--despawn-on-exit`, the preview waits for a matching successful server reply on exit and reports a cleanup failure instead of silently leaving the bot online.
 
 From `litmus-engine`, set `LITMUS_AUTH_TOKEN` in the environment and use a running SHM-enabled server. Replace the socket path and bot name. Use an interactive terminal (120 columns × 36 rows for the full view).
 
@@ -15,7 +15,7 @@ cargo run --release --example vision_preview -- --socket /path/to/litmus.sock --
 3. Press **Y** to preview a single strict A* search. **Tab** toggles a north-up 17×17 personal-fog inset at feet height. `B` bot, `T` target, `.` standable, `?` unknown, `#` obstacle, `~` water, `!` hazard. Route: `*` walk, `^` ascend, `v` drop, `H` climb. If the HUD says `Unreachable`, inspect `?` gaps, look around, face the goal again and retry **Y**.
 4. Release manual inputs and turn off toggles. **Enter** arms the displayed path. The next advancing observation rechecks the goal. Changing the starting block invalidates a preview. A `PARTIAL` path ends at its frontier, not necessarily at the goal. Watch progress, current/next steps and the last navigation controls. After execution starts, the goal need not stay in view.
 5. **B** after **T** runs dynamic `MoveTo` instead. **Y** is optional: B calculates a fresh route on the next advancing observation. The HUD and map follow each replacement route. Try revealing an obstruction with a known detour. **Enter** stops and reports the invalid step; **B** stops, then replans on the next tick. Unseen changes cannot be detected until observed.
-6. **Backspace** stops either mode; movement or look controls take over manually. **P** pauses/resumes the server and **]** requests a single step (Carpet; affects everyone on that server). Resume before quitting with **Q**.
+6. **Backspace** stops either mode; movement or look controls take over manually. **P** pauses/resumes the server and **]** requests a single step (Carpet; affects everyone on that server). Resume before quitting with **Q**. Use the Stage 3.5.5 server or newer: earlier builds could keep moving fake players during a Carpet freeze.
 
 **H** toggles water traversal when idle and discards the old preview. It defaults to **on** only in this tool. Select a visible, standable destination on the other bank. Look around to observe the crossing, then compare **Y** with water on and off. Water steps use `~`; enabling water does not permit swimming through unknown terrain. Test the route with **Enter** or **B**.
 
@@ -45,7 +45,7 @@ Low air (≤80 in water) makes the bot rise until it leaves water or reaches 120
 
 ### Live checklist (record separately from offline tests)
 
-On a disposable test world, record the server tick, epoch, execution ID, position, progress, reflex, expected result and actual result for each case. Keep the server running normally for the timing checks; only freeze a server you can safely pause.
+See [Stage 3.5.5 scripted PTY evidence](../../docs/stage_3_5_5.md) for the live runs. This is a reusable checklist, not a claim of human review. On a disposable test world, record the server tick, epoch, execution ID, position, progress, reflex, expected result and actual result for each case. Keep the server running normally for the timing checks; only freeze a server you can safely pause.
 
 - [ ] Complete flat, diagonal, stair and drop routes; compare fixed and dynamic runs.
 - [ ] Cross shallow and deep water to dry land; compare water enabled and disabled.
@@ -54,9 +54,9 @@ On a disposable test world, record the server tick, epoch, execution ID, positio
 - [ ] Pause F4, single-step, resume and confirm elapsed simulated duration. Cancel another wait while frozen.
 - [ ] Take over using movement and a look-only key. Check for sticky movement and repeated terminal events.
 - [ ] Observe damage during navigation and scanning, low-air recovery and timeout. Confirm no automatic resumption.
-- [ ] Observe death, respawn and a dimension change. Confirm old controls are released and cross-dimension fog is cleared.
+- [ ] Observe death, explicit **V** respawn and a dimension change. Use lethal damage, not Carpet `/kill`. Confirm old controls are released and cross-dimension fog is cleared.
 - [ ] Run repeated operation changes for an extended session. Note stalls, control lag or unexpected restarts.
 
 ### Offline coverage
 
-`cargo test --locked --example vision_preview` covers selection, real demo raycasting through fog and A*, stale previews, partial completion, manual takeover, frozen ticks, projection and the map. `cargo test --locked --test reflex` covers priority, deduplication, surfacing, lava escape and timeout. To check the live integration, compare dry and wet routes, then observe an in-game interruption during a run: the HUD should show a single outcome and no route should resume. Live Carpet movement and timing still require manual verification.
+`cargo test --locked --example vision_preview` covers selection, real demo raycasting through fog and A*, stale previews, partial completion, manual takeover, frozen ticks, projection and the map. `cargo test --locked --test reflex` covers priority, deduplication, surfacing, lava escape and timeout. To check the live integration, compare dry and wet routes, then observe an in-game interruption during a run: the HUD should show a single outcome and no route should resume. The offline tests do not exercise live Carpet movement or the physical terminal. Use the checklist to assess readability and keyboard feel on a particular terminal.
