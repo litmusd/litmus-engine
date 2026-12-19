@@ -995,9 +995,20 @@ fn run_live_bot_view(cfg: &CliArgs, socket_path: &Path) -> Result<(), Box<dyn st
         send_stop_all(&mut client, target.bot_id);
     }
     if cfg.despawn_on_exit {
-        let _ = client.despawn_bot(target.bot_id, "vision_preview exit");
+        // Attempt cleanup even on a loop error; keep the original error if both fail.
+        return result.and(despawn_on_exit(&mut client, target.bot_id));
     }
     result
+}
+
+fn despawn_on_exit(client: &mut LitmusClient, id: u32) -> Result<(), Box<dyn std::error::Error>> {
+    // The interactive poll timeout (20 ms) is shorter than one server tick.
+    client.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let reply = client.despawn_bot(id, "vision_preview exit")?;
+    if reply.bot_id != id || !reply.removed {
+        return Err(format!("server did not confirm despawn of bot #{id}").into());
+    }
+    Ok(())
 }
 
 /// Merge a clean cancellation into manual input so a look-only takeover stops

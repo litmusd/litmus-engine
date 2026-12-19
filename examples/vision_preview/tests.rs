@@ -77,6 +77,48 @@ fn preview() -> (Navigation, HitGrid) {
 }
 
 #[test]
+fn exit_waits_for_server_tick_and_requires_matching_despawn_confirmation() {
+    use litmus_engine::ipc::{Frame, MessageType, read_frame, write_frame};
+    use prost::Message;
+    use std::os::unix::net::UnixListener;
+
+    let path = std::env::temp_dir().join(format!("preview-exit-{}.sock", std::process::id()));
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let auth = read_frame(&mut stream).unwrap();
+        write_frame(
+            &mut stream,
+            &Frame::response(MessageType::AuthOk, auth.seq_id, vec![]),
+        )
+        .unwrap();
+        for (bot_id, removed) in [(7, true), (8, true), (7, false)] {
+            let req = read_frame(&mut stream).unwrap();
+            assert_eq!(req.msg_type, MessageType::BotDespawn);
+            std::thread::sleep(Duration::from_millis(50));
+            let body = v1::BotDespawnResponse { bot_id, removed };
+            write_frame(
+                &mut stream,
+                &Frame::response(req.msg_type, req.seq_id, body.encode_to_vec()),
+            )
+            .unwrap();
+        }
+    });
+    let (mut client, _) = LitmusClient::connect_and_auth(&path, "test", "preview", false).unwrap();
+    std::fs::remove_file(path).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_millis(20)))
+        .unwrap();
+    despawn_on_exit(&mut client, 7).unwrap();
+    assert!(despawn_on_exit(&mut client, 7).is_err());
+    assert!(despawn_on_exit(&mut client, 7).is_err());
+    server.join().unwrap();
+}
+
+#[test]
 fn stationary_keys_use_actor_progress_and_manual_takeover() {
     for (key, label) in [
         (KeyCode::Char('o'), "LookAt"),
