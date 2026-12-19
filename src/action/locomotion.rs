@@ -492,7 +492,9 @@ impl Action for Swim {
         }
 
         let yaw = horizontal_yaw_to(pos, center);
-        let need_rise = dy > -0.1 || ctx.state.air < 120;
+        // A surface waypoint can start on the dry bank. Jumping there launches
+        // the bot past the first swim cell instead of walking into the water.
+        let need_rise = ctx.state.in_water && (dy > -0.1 || ctx.state.air < 120);
         apply_move_and_look(
             out,
             MovementInput {

@@ -1,12 +1,12 @@
 # Litmus bot behavior — engineering handoff
 
-**Stage 3.5.1 verified on Fabric: one controller for all bots.** The [active disconnect regression](docs/stage_3_plan.md#351-execution-note) now passes. The [Stage 3.4 verification pass](docs/stage_3_4.md) also found a deep-water exit failure and Carpet removed a dead bot before same-ID respawn. The [interactive checklist](examples/vision_preview/README.md#verification) is still open. No Go backend exists yet.
+**Stage 3.5.2 verified on Fabric: [swimming and bank exit](docs/stage_3_5_2.md).** The original deep crossing passed 10/10 with the updated engine and `litmus-mods` `133eeb9`. [Exclusive control and disconnect cleanup](docs/stage_3_plan.md#351-execution-note) remain in place. Carpet removed a dead bot before same-ID respawn during [Stage 3.4](docs/stage_3_4.md). The [interactive checklist](examples/vision_preview/README.md#verification) is still open. No Go backend exists yet.
 
 | Status | Where to start |
 | --- | --- |
 | Shipped in the checkout | Stage 1–2 single-bot runtime & `vision_preview`; Stage 3.1–3.3 concurrent `BotManager`, `WorkerPool`, `SharedWorld`, split UDS `Gateway`, and `src/main.rs` (`src/engine/`). See [implementation map](#what-is-implemented). |
 | Evidence | [120 baseline tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md); [135 offline tests, opt-in planner and live tests, worker sweep and fault injection](docs/stage_3_4.md). |
-| Next investigation | Stage 3.5.2: reproduce the deep-water bank exit and check Carpet jump behavior. Keep the four-worker default; avoid synchronized command bursts. |
+| Next investigation | Stage 3.5.3: death, despawn and respawn lifecycle. Keep the four-worker default; avoid synchronized command bursts. |
 
 ### Runtime execution note
 
@@ -26,7 +26,7 @@
 
 **Copyable opening prompt:**
 
-> Read the workspace and mods AGENTS.md, litmus-engine/HANDOFF.md and docs/stage_3_4.md. Investigate the failed deep-water exit with the Rust swim action and Carpet jump handling. Propose a focused fix and a live regression test before changing behavior.
+> Read the workspace and mods AGENTS.md, litmus-engine/HANDOFF.md and docs/stage_3_4.md. Investigate how Carpet handles death and whether a bot can respawn with its original ID. Propose lifecycle semantics and a live regression test before changing behavior.
 
 ## What we're building and why
 

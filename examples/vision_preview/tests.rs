@@ -595,7 +595,8 @@ fn water_toggle_controls_preview_and_both_runs_cross_to_dry_ground() {
         let enter = nav
             .observe(bot(3, 0), &grid, Advancement::Realtime)
             .unwrap();
-        assert!(enter.forward > 0.0 && enter.jump);
+        // Approach the first swim waypoint from dry land without launching over it.
+        assert!(enter.forward > 0.0 && !enter.jump);
         let mut floating = bot(4, 1);
         floating.y = 62.75;
         floating.in_water = true;

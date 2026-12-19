@@ -1,6 +1,6 @@
 # Stage 3 — Engine runtime and infrastructure
 
-**Stage 3.1–3.3 implemented; [3.4 findings](stage_3_4.md) recorded; 3.5.1 exclusive control and disconnect cleanup verified on Fabric (2026-12-19).** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+**Stage 3.1–3.3 implemented; [3.4 findings](stage_3_4.md) recorded; 3.5.1 exclusive control and [3.5.2 swimming](stage_3_5_2.md) verified on Fabric (2026-12-19).** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
 
 The earlier synchronous 3.1–3.2 prototype in `src/engine/` (`ActorSlot`, `PendingControl`, `Owners`, and the 5-state `Supervisor` FSM) has been replaced by the simpler **Worker Pool + Thin Bot Manager** implementation (`src/engine/{mod,worker,tests}.rs`). Stages 1–2 (`BotActor`, operations, reflexes, vision, navigation, and `vision_preview`) remain unchanged.
 
@@ -101,7 +101,11 @@ litmus-server (UDS)
 
 **Self-review and checks:** verified that rejected, duplicate and old closes cannot stop the replacement and that cleanup is independent of observation subscriptions and the command backlog. 14 Java core tests, Fabric build, 135 Rust offline tests (three opt-in cases skipped), doc tests, strict all-target Clippy, release host and preview builds, CLI help and offline ASCII smoke passed. Live evidence covers movement; other held actions are covered by the stop frame and Carpet's `stopAll` implementation, not measured separately in-game.
 
-**Open before live readiness:** investigate deep-water exit, death/respawn semantics and terrain publication when an empty section becomes occupied. Finish the interactive preview checklist separately. Stage 4 is not implemented.
+## 3.5.2 execution note
+
+[Swimming and bank exit](stage_3_5_2.md) passed the original deep crossing ten consecutive times. Rust waits for water contact to request lift; Fabric holds jump underwater and releases it on exit. No change to pathfinding or budgets. A fully sealed exit may still take the full 600 ticks to time out.
+
+**Open before live readiness:** investigate death/respawn semantics and terrain publication when an empty section becomes occupied. Finish the interactive preview checklist separately. Stage 4 is not implemented.
 
 ## Outside Stage 3
 

@@ -256,6 +256,33 @@ fn does_not_advance_while_airborne_or_on_the_wrong_floor() {
 }
 
 #[test]
+fn surface_swim_walks_off_dry_bank_before_holding_jump() {
+    let mut profile = walking();
+    profile.allow_water = true;
+    let mut fog = terrain(WALK);
+    fog.set(0, 63, 1, NavCell::Water);
+    let step = PathStep::SwimTo { target: NEXT };
+    let mut follower = PathFollower::new(START, vec![step], &profile).unwrap();
+    let mut bot = state(START);
+    let (status, frame) = tick(&mut follower, &bot, &fog);
+    assert_eq!(status, OperationStatus::Running);
+    assert!(frame.forward > 0.0 && !frame.jump);
+
+    bot.on_ground = false;
+    bot.z = 1.0;
+    bot.y = 63.75;
+    assert!(!tick(&mut follower, &bot, &fog).1.jump);
+    bot.in_water = true;
+    let (status, frame) = tick(&mut follower, &bot, &fog);
+    assert_eq!(status, OperationStatus::Running);
+    assert!(frame.forward > 0.0 && frame.jump);
+    bot.z = 1.5;
+    let (status, frame) = tick(&mut follower, &bot, &fog);
+    assert_eq!(status, OperationStatus::Completed);
+    assert_stopped(frame);
+}
+
+#[test]
 fn shallow_contact_does_not_mask_blocked_swims_or_unexpected_depth() {
     let mut profile = walking();
     profile.allow_water = true;
