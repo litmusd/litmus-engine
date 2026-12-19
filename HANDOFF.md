@@ -1,12 +1,13 @@
 # Litmus bot behavior — engineering handoff
 
-**Stage 3.5.2 verified on Fabric: [swimming and bank exit](docs/stage_3_5_2.md).** The original deep crossing passed 10/10 with the updated engine and `litmus-mods` `133eeb9`. [Exclusive control and disconnect cleanup](docs/stage_3_plan.md#351-execution-note) remain in place. Carpet removed a dead bot before same-ID respawn during [Stage 3.4](docs/stage_3_4.md). The [interactive checklist](examples/vision_preview/README.md#verification) is still open. No Go backend exists yet.
+**Resume at [Stage 3.5.3 — death, despawn and respawn](docs/stage_3_plan.md#353-death-despawn-and-respawn).** Start with investigation and design review. Whether a logical bot keeps its ID across death is **not decided**. Stages 3.5.1 and 3.5.2 are implemented and verified on a disposable Fabric server. Stage 4 and the Go backend have not started.
 
 | Status | Where to start |
 | --- | --- |
 | Shipped in the checkout | Stage 1–2 single-bot runtime & `vision_preview`; Stage 3.1–3.3 concurrent `BotManager`, `WorkerPool`, `SharedWorld`, split UDS `Gateway`, and `src/main.rs` (`src/engine/`). See [implementation map](#what-is-implemented). |
-| Evidence | [120 baseline tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md); [135 offline tests, opt-in planner and live tests, worker sweep and fault injection](docs/stage_3_4.md). |
-| Next investigation | Stage 3.5.3: death, despawn and respawn lifecycle. Keep the four-worker default; avoid synchronized command bursts. |
+| Latest verification | [Stage 3.5.2](docs/stage_3_5_2.md): 136 Rust offline tests, 14 Java core tests, 13 opt-in live swim tests, original deep crossing 10/10. Wide water needed a second camera angle; a sealed bank can take 600 ticks to time out. |
+| Earlier evidence | [Stage 3.4 worker sweep and live findings](docs/stage_3_4.md); [3.5.1 exclusive control and disconnect cleanup](docs/stage_3_plan.md#351-execution-note). Keep four workers by default. One authenticated connection controls all bots; no observers. |
+| Remaining Stage 3 work | 3.5.3 lifecycle → 3.5.4 empty-section updates → 3.5.5 interactive checks and regressions. See the [remaining plan](docs/stage_3_plan.md#353-death-despawn-and-respawn). |
 
 ### Runtime execution note
 
@@ -20,13 +21,13 @@
 ## Start here in a new harness
 
 1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
-2. Check the checkout rather than assuming a particular branch or remote state. Reference points: `dc259fc` (Stage 1 integration), `91686d8` (shallow-water fix), `6c1639b` (Stage 2.6), `cfdda6e` (offline baseline), `494416c` (extended benchmark).
-3. From `litmus-engine`, run `git status --short --branch`, `git log -6 --oneline`, and `git merge-base --is-ancestor 494416c HEAD` (expect exit 0 on this history). If history differs, verify the runtime and benchmark sources before proceeding. Inspect staged and unstaged changes in each repo you touch. Don't reset or overwrite existing work.
-4. Check for live feedback. Read the [Stage 3 plan](docs/stage_3_plan.md), [verification findings](docs/stage_3_4.md), [gateway](src/engine/gateway.rs) and [host](src/main.rs). Use a disposable world for live work; never assume that a local socket is a test instance.
+2. Check both repositories. Stage 3.5.2 requires **both** `litmus-engine` `24bab10` and `litmus-mods` `133eeb9`. Both were local commits at handoff. From `litmus-engine`, check `git merge-base --is-ancestor 24bab10 HEAD` and `git -C ../litmus-mods merge-base --is-ancestor 133eeb9 HEAD`. If either fails, verify the checkout before testing. No schema change was needed.
+3. Inspect `git status -sb`, `git diff` and `git diff --cached` in each affected repository. At handoff, `src/action/locomotion.rs` and `src/nav/astar.rs` had unrelated unstaged formatting changes; `../litmus-mods/eula=true` was untracked. Preserve them and any newer user changes.
+4. The disposable test server was stopped. Do not assume the existing dev server is disposable or has the new mod. Use a separate server directory, world, socket, SHM path and temporary token. A Gradle working-directory override alone previously failed to isolate the world. For lifecycle tests start from the [two-bot fixture](docs/stage_3_4.md#repeatable-two-bot-smoke-test), not the swim pools. Do not run the engine and preview against the same server simultaneously.
 
 **Copyable opening prompt:**
 
-> Read the workspace and mods AGENTS.md, litmus-engine/HANDOFF.md and docs/stage_3_4.md. Investigate how Carpet handles death and whether a bot can respawn with its original ID. Propose lifecycle semantics and a live regression test before changing behavior.
+> Resume Stage 3.5.3 only. Read the workspace and repository AGENTS.md, litmus-engine/HANDOFF.md and the 3.5.3 section of docs/stage_3_plan.md. Trace lethal damage versus explicit despawn through Carpet, Java registration and subscriptions, and Rust actor state. Propose identity and respawn semantics, alternatives and a disposable live regression test. Wait for design approval before implementing. Preserve unrelated changes.
 
 ## What we're building and why
 

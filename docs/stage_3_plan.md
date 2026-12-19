@@ -105,7 +105,19 @@ litmus-server (UDS)
 
 [Swimming and bank exit](stage_3_5_2.md) passed the original deep crossing ten consecutive times. Rust waits for water contact to request lift; Fabric holds jump underwater and releases it on exit. No change to pathfinding or budgets. A fully sealed exit may still take the full 600 ticks to time out.
 
-**Open before live readiness:** investigate death/respawn semantics and terrain publication when an empty section becomes occupied. Finish the interactive preview checklist separately. Stage 4 is not implemented.
+## 3.5.3 Death, despawn and respawn
+
+**Next: investigation and design review, not approved implementation.** In the [Stage 3.4 live probe](stage_3_4.md#additional-scenario-probes-and-release-blockers), lethal damage interrupted `Wait` at tick 42662, then Carpet removed the fake player. That proves death notification in that run, not same-ID respawn. Test lethal damage separately from explicit despawn or a console kill.
+
+- **Trace the server path:** in `litmus-mods/litmus-server`, inspect Fabric's `EventBridge` death/respawn callbacks and `CarpetBotAdapter` (`hasBot`, `listBots`, `applyActionFrame` → `RESPAWN`, `despawnBot`). Disconnected players can be removed from the registry, and `applyActionFrame` returns early for them. Check when core `SessionManager.onServerTickEnd` removes the subscription and whether a final event has a state to accompany it.
+- **Trace the engine path:** start with [event detection](../src/reflex/detection.rs), [actor lifecycle](../src/runtime/actor.rs), [worker routing](../src/engine/mod.rs) and the [existing respawn action](../src/control/mod.rs). Distinguish the logical `BotId`, Minecraft entity ID, actor generation, control epoch and connection. A bot death is not a session disconnect.
+- **Ask before choosing:** should death retain a logical bot for explicit respawn, or retire it and require a new spawn? Explain the effects on IDs, subscriptions, private fog, inventory and stale commands. Do not assume automatic respawn or a new wire contract.
+- **Proposed acceptance checks:** on the [disposable two-bot fixture](stage_3_4.md#repeatable-two-bot-smoke-test), interrupt an active operation exactly once, release held inputs, reject stale decisions and ensure the second bot keeps running. Verify the chosen recovery path waits for fresh observations and never resumes the old operation. Explicit despawn must not resurrect a bot. Record ticks, IDs, generations, epochs and terminal results.
+
+## Later Stage 3 work
+
+- **3.5.4 — Empty-section updates:** reproduce `TargetNotVisible` when adding a platform to a previously empty section at y=64. Compare a prepopulated section, SHM publication, client mapping and actual sight lines before attributing the failure to the server.
+- **3.5.5 — Interactive verification:** finish the [preview checklist](../examples/vision_preview/README.md#verification) and rerun the live regressions on their respective fixtures. Record any unresolved failures before Stage 4.
 
 ## Outside Stage 3
 
