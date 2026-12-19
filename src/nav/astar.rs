@@ -2,6 +2,10 @@
 //!
 //! Operates strictly on [`FogOfWar`] so pathfinding never cheats with unseen blocks.
 
+#[cfg(test)]
+#[path = "planner_bench.rs"]
+mod planner_bench;
+
 use super::rules;
 use crate::nav::{BlockPos, MoveProfile, PathStep, PlanResult, UnknownPolicy, UnreachableReason};
 use crate::vision::{FogOfWar, NavCell};

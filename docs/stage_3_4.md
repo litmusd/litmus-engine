@@ -29,6 +29,18 @@ One sweep, nearest-rank p50/p95/p99 in ms per **whole population**, 100 unpaced 
 
 The Stage 2.7 sequential 128-bot idle median was 74.13 ms; four workers cut this to 19.41 ms. Keep four as a starting default: two have less headroom and eight do not solve simultaneous starts. The final column **includes serial synchronous command admission** before the first active batch (at 4/128 admission alone was 4.01 ms first, 35.99 ms median). It overlaps the active samples; don't add the columns. Stagger large command bursts in future controllers. Observe queue pressure and actual worker timings rather than treating the batch median as a capacity guarantee.
 
+### Planner complexity check
+
+`cargo test --locked --release --lib fresh_and_reused_planners -- --ignored --nocapture` runs 100 searches per case and mode on known 17×25 synthetic terrain. Fresh includes constructing a new planner (not cold OS pages); reused retains the grid and heap. Timers exclude teardown, scene setup, DDA and assertions. The test counts current-generation closed nodes outside timing, excluding the uncharged goal, and requires identical plans across runs. No changes to production search logic.
+
+| Scene | Expansions | Fresh p50/p95/p99 µs | Reused p50/p95/p99 µs |
+|---|---:|---|---|
+| Alternating maze | 285 | 56.20/79.95/98.98 | 39.72/54.53/64.53 |
+| Water enabled | 138 | 41.03/56.72/65.62 | 21.98/34.42/45.03 |
+| Raised ledge | 30 | 20.25/30.50/43.50 | 4.74/9.60/12.65 |
+| Sealed goal, exhausted | 340 | 85.16/95.31/103.83 | 59.68/78.49/83.68 |
+| Maze, partial at budget | 32 | 18.73/21.84/32.01 | 4.14/4.16/4.54 |
+
 ## 3.4.2 — fault injection
 
 `cargo test --locked --release --lib engine:: -- --nocapture` passed all 14 tests in ten consecutive runs. Debug engine tests and all-target strict Clippy passed. Added:
