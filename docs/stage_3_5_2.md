@@ -25,11 +25,14 @@ fill -5 58 2 5 60 3 water
 fill 6 58 2 21 60 6 water
 fill 22 55 2 41 60 9 water
 fill 42 56 2 52 60 6 water
+fill -28 55 10 -24 60 14 lava
 fill -22 58 10 -14 60 14 water
 fill -13 58 10 -5 60 14 water
 fill -13 61 10 -5 61 14 stone
 fill 2 61 12 6 61 18 stone
 ```
+
+Stage 3.5.5 adds the isolated lava pool and one extra test for unsupported lift; the original 13 water/land tests below are unchanged. Use the updated Fabric mod with held lava jump for this test.
 
 Set `LITMUS_SWIM_TEST_SOCKET` and `LITMUS_AUTH_TOKEN` securely for that instance. From `litmus-engine`:
 

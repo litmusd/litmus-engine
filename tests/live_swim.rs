@@ -438,6 +438,28 @@ fn check_low_air(x: i32, expected: RecoveryOutcome) {
 }
 
 #[test]
+#[ignore = "requires the deep lava pool on the disposable swim fixture"]
+fn lava_reflex_lifts_unsupported_player_without_a_known_bank() {
+    let mut pool = Pool::spawn(-26, 57.5, 12);
+    let mut started = false;
+    for _ in 0..35 {
+        let out = pool.tick();
+        let state = pool.state();
+        assert!(state.is_alive && !state.on_ground);
+        if out.reflex_started == Some(InterruptReason::InLava) {
+            started = true;
+            let frame = out.control.unwrap();
+            assert!(state.in_lava && frame.jump && frame.forward == 0.);
+        }
+        // The sampled post-drag vy can be near zero while y increases each tick.
+        if started && state.in_lava && state.y > 58.5 {
+            return;
+        }
+    }
+    panic!("lava escape did not lift the player above the spawn position");
+}
+
+#[test]
 #[ignore = "requires disposable swim fixture"]
 fn low_air_open() {
     check_low_air(-18, RecoveryOutcome::Recovered);
