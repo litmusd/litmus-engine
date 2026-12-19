@@ -383,7 +383,7 @@ fn dynamic_does_not_require_preview_or_spend_paused_ticks() {
             .forward
             > 0.0
     );
-    assert!(nav.message.contains("599t left"));
+    assert!(nav.message.contains("399t left"));
     nav.observe(bot(702, 1), &grid, Advancement::Realtime);
     nav.observe(bot(703, 1), &grid, Advancement::Realtime);
     nav.observe(bot(704, 2), &grid, Advancement::Realtime);
