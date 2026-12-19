@@ -149,7 +149,7 @@ fn attach_existing_bots(
     let mut attached = 0usize;
     for bot in bots {
         if mgr.add_bot(BotId(bot.bot_id)).is_ok() {
-            gw.set_observation_profile(v1::ObservationProfile {
+            let reply = gw.set_observation_profile(v1::ObservationProfile {
                 bot_id: bot.bot_id,
                 tick_stride: 1,
                 chunk_radius: cfg.chunk_radius,
@@ -159,10 +159,33 @@ fn attach_existing_bots(
                 include_raycast: false,
                 semantic_mask_only: false,
             })?;
-            attached += 1;
+            if confirm_subscription(mgr, BotId(bot.bot_id), reply)? {
+                attached += 1;
+            }
         }
     }
     Ok(attached)
+}
+
+fn confirm_subscription(
+    manager: &mut BotManager,
+    id: BotId,
+    reply: v1::SetObservationProfileResponse,
+) -> Result<bool, String> {
+    if reply.bot_id != id.0 {
+        return Err(format!(
+            "unexpected subscription reply for bot {} instead of {}",
+            reply.bot_id, id.0
+        ));
+    }
+    if !reply.applied {
+        // A Carpet player can disappear between BotList and SetObsProfile.
+        manager
+            .remove_bot(id)
+            .map_err(|err| format!("failed to unroute {id:?}: {err:?}"))?;
+        eprintln!("[engine] bot={} subscription declined; skipped", id.0);
+    }
+    Ok(reply.applied)
 }
 
 fn run(cfg: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -275,6 +298,33 @@ fn run_sessions(
 
     gateway.shutdown();
     Ok(())
+}
+
+#[test]
+fn declined_subscription_does_not_leave_a_phantom_route() {
+    let (actions, _arx) = mpsc::sync_channel(4);
+    let (events, _erx) = mpsc::sync_channel(4);
+    let mut manager = BotManager::new(
+        EngineConfig::default(),
+        Arc::new(SharedWorld::default()),
+        actions,
+        events,
+    )
+    .unwrap();
+    let id = BotId(7);
+    manager.add_bot(id).unwrap();
+    let mut reply = v1::SetObservationProfileResponse {
+        bot_id: 7,
+        applied: false,
+    };
+    assert!(!confirm_subscription(&mut manager, id, reply).unwrap());
+    assert_eq!(manager.worker_loads().iter().sum::<usize>(), 0);
+    manager.add_bot(id).unwrap();
+    reply.applied = true;
+    assert!(confirm_subscription(&mut manager, id, reply).unwrap());
+    assert!(manager.query_epoch(id).is_ok());
+    reply.bot_id = 8;
+    assert!(confirm_subscription(&mut manager, id, reply).is_err());
 }
 
 fn main() -> ExitCode {
