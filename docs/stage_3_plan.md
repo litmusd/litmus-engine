@@ -1,6 +1,6 @@
 # Stage 3 — Engine runtime and infrastructure
 
-**Stage 3.1–3.3 implemented; [3.4 verification results and live blockers](stage_3_4.md) recorded 2026-12-19.** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+**Stage 3.1–3.3 implemented; [3.4 findings](stage_3_4.md) recorded; 3.5.1 exclusive control and disconnect cleanup verified on Fabric (2026-12-19).** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
 
 The earlier synchronous 3.1–3.2 prototype in `src/engine/` (`ActorSlot`, `PendingControl`, `Owners`, and the 5-state `Supervisor` FSM) has been replaced by the simpler **Worker Pool + Thin Bot Manager** implementation (`src/engine/{mod,worker,tests}.rs`). Stages 1–2 (`BotActor`, operations, reflexes, vision, navigation, and `vision_preview`) remain unchanged.
 
@@ -93,7 +93,15 @@ litmus-server (UDS)
 
 [Measurements, commands, failure paths and limitations](stage_3_4.md) cover the concurrent worker sweep, planner complexity, fault injection, diagnostics and disposable two-bot Fabric run. Keep four workers as a configurable default, bounded event folding and dedicated blocking reader/writer threads. `--diagnostics` logs worker snapshots; no new dependencies.
 
-**Open before live readiness:** agree server-side control ownership and disconnect cleanup; investigate deep-water exit, death/respawn semantics and terrain publication when an empty section becomes occupied. Finish the interactive preview checklist separately. Stage 4 is not implemented.
+## 3.5.1 execution note
+
+**One authenticated session controls all bots.** In `litmus-mods` `f0f7faf`, `SessionManager` admits the first valid controller. An extra login (including a preview or debug client) gets `409` and closes. No observers, per-bot ownership, protocol changes or new dependencies. The controller's disconnect discards queued commands and schedules zero movement plus Carpet `STOP_ALL` for every registered bot at the next server tick, before replacement commands. Bots stay spawned. A reconnect racing the old socket's close may briefly see `409`.
+
+**Live verification:** use the [disposable platform and environment](stage_3_4.md#repeatable-two-bot-smoke-test) with the updated mod. Run `cargo test --locked --release --test live_engine exclusive_controller_disconnect -- --ignored --nocapture`. The [test](../tests/live_engine.rs) drives two bots, checks that rejecting a second login leaves both moving, disconnects without a stop, waits 800 ms and checks positions before sending any new control. On Minecraft 1.19.4 both bots coasted about 0.47 blocks and stayed still across nine more list replies, then moved backward on the replacement connection. Both opt-in tests passed together twice and the active case passed three additional standalone runs. An earlier run failed the existing flat-route position check before reaching disconnect; the cause was not reproduced. The cases now run independently, with unchanged position tolerances.
+
+**Self-review and checks:** verified that rejected, duplicate and old closes cannot stop the replacement and that cleanup is independent of observation subscriptions and the command backlog. 14 Java core tests, Fabric build, 135 Rust offline tests (three opt-in cases skipped), doc tests, strict all-target Clippy, release host and preview builds, CLI help and offline ASCII smoke passed. Live evidence covers movement; other held actions are covered by the stop frame and Carpet's `stopAll` implementation, not measured separately in-game.
+
+**Open before live readiness:** investigate deep-water exit, death/respawn semantics and terrain publication when an empty section becomes occupied. Finish the interactive preview checklist separately. Stage 4 is not implemented.
 
 ## Outside Stage 3
 

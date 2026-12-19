@@ -1,12 +1,12 @@
 # Litmus bot behavior — engineering handoff
 
-**Next design review: server-side control ownership on disconnect.** As of 2026-12-19 the [Stage 3.4 verification pass](docs/stage_3_4.md) is recorded, not a live readiness sign-off. Two-bot movement and idle reconnect passed on Fabric. A moving bot continued after disconnect, deep-water exit failed and Carpet removed a dead bot before same-ID respawn. The [interactive checklist](examples/vision_preview/README.md#verification) is still open. No Go backend exists yet.
+**Stage 3.5.1 verified on Fabric: one controller for all bots.** The [active disconnect regression](docs/stage_3_plan.md#351-execution-note) now passes. The [Stage 3.4 verification pass](docs/stage_3_4.md) also found a deep-water exit failure and Carpet removed a dead bot before same-ID respawn. The [interactive checklist](examples/vision_preview/README.md#verification) is still open. No Go backend exists yet.
 
 | Status | Where to start |
 | --- | --- |
 | Shipped in the checkout | Stage 1–2 single-bot runtime & `vision_preview`; Stage 3.1–3.3 concurrent `BotManager`, `WorkerPool`, `SharedWorld`, split UDS `Gateway`, and `src/main.rs` (`src/engine/`). See [implementation map](#what-is-implemented). |
 | Evidence | [120 baseline tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md); [135 offline tests, opt-in planner and live tests, worker sweep and fault injection](docs/stage_3_4.md). |
-| Next decision | Decide which session may control a bot and when the server must release held input. Keep the four-worker default; avoid synchronized command bursts. |
+| Next investigation | Stage 3.5.2: reproduce the deep-water bank exit and check Carpet jump behavior. Keep the four-worker default; avoid synchronized command bursts. |
 
 ### Runtime execution note
 
@@ -26,7 +26,7 @@
 
 **Copyable opening prompt:**
 
-> Read the workspace and mods AGENTS.md, litmus-engine/HANDOFF.md and docs/stage_3_4.md. Inspect server session teardown and Carpet input handling. Propose a minimal control-ownership policy and a live disconnect regression test covering an observer and a replacement owner. Wait for design approval before changing behavior.
+> Read the workspace and mods AGENTS.md, litmus-engine/HANDOFF.md and docs/stage_3_4.md. Investigate the failed deep-water exit with the Rust swim action and Carpet jump handling. Propose a focused fix and a live regression test before changing behavior.
 
 ## What we're building and why
 
@@ -97,7 +97,7 @@ Important defaults: `PathFollower::walking_profile` and `MoveToRequest::walking`
 
 - Follow the revised [Stage 3 plan](docs/stage_3_plan.md): 3.1 worker pool & thin bot manager, 3.2 shared world mirror, 3.3 server gateway & engine binary, 3.4 verification & diagnostics. Use a fixed pool of dedicated `std::thread` workers (each exclusively owning its assigned `BotActor`s with a `Mutex + Condvar` coalescing inbox) and a thin `BotManager` for bot CRUD, static least-loaded pool assignment, routing, and clean shutdown. Validate invariants once at the real boundary; do not layer redundant checks or distributed-node state machines inside a single process. No Tokio dependency is approved.
 - **BotManager:** thin bot registry (`BotId -> worker_idx`), add/remove/reset CRUD, least-loaded static assignment, session rotation/clear on disconnect, and worker shutdown joins. **Server Gateway:** split blocking UDS reader/writer threads on a cloned socket so reads cannot starve outgoing stops; auth, request correlation, subscriptions, and reconnection. **World Mirror:** shared terrain mapping and palette/entity data, with validated SHM generations and read-only local `WorldView` borrows per tick. No per-ray actor messages. The **Controller Gateway** connects external commands to bots (Stage 4).
-- **Explicit user decision: connection loss is infrastructure, not bot behavior.** `ServerDisconnected` was removed from `InterruptReason`. Gateway detects loss; supervisor invalidates the session and sends generic lifecycle commands. Reconnect/resync before new work. Verify server-side sticky-input cleanup separately: a disconnected engine cannot deliver a stop. Don't add network failure logic to reflexes.
+- **Explicit user decision: connection loss is infrastructure, not bot behavior.** `ServerDisconnected` was removed from `InterruptReason`. Gateway detects loss; supervisor invalidates the session and sends generic lifecycle commands. Reconnect/resync before new work. The server releases every bot's held inputs on disconnect; the client cannot deliver a stop over a lost socket. Only one authenticated client is allowed, so stop the engine before using live `vision_preview`. Don't add network failure logic to reflexes.
 - The Java `SessionManager.onServerTickEnd` currently sends bot events, block deltas, section data, bot states, then entity snapshots. Tick state may be coalesced under backpressure. Drive execution by server ticks, use latest available timestamped entity data, and preserve event/world ordering. A world mirror is shared backing data for perception, **not shared bot knowledge**. Test blocked I/O, skipped ticks, stale mappings, reconnects, worker isolation and shutdown.
 
 ### Stage 4 — Controller interface

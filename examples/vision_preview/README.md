@@ -2,6 +2,8 @@
 
 The live preview runs fixed paths and dynamic `MoveTo` through the Stage 2 Bot Actor. Both use only personal fog. No LLM is required. The offline `--demo` remains a free camera. Non-interactive live captures do not send movement or reflex controls.
 
+Stop `litmus-engine` and other IPC clients first. A live preview takes the server's only controller slot, even when previewing just one bot. A second login gets `409`; disconnecting the controller clears held inputs for all bots. Offline `--demo` needs no connection.
+
 From `litmus-engine`, set `LITMUS_AUTH_TOKEN` in the environment and use a running SHM-enabled server. Replace the socket path and bot name. Use an interactive terminal (120 columns × 36 rows for the full view).
 
 ```sh
