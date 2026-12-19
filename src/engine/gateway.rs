@@ -909,16 +909,15 @@ mod tests {
                     },
                 ],
             };
+            // Use the reply as a reader fence: both ticks are routed before
+            // list_bots returns. Stall all further writes while reading stops.
+            push_frame(&mut stream, MessageType::BotTickState, &tick_state(1, 2));
+            push_frame(&mut stream, MessageType::BotTickState, &tick_state(2, 2));
             write_frame(
                 &mut stream,
                 &Frame::response(MessageType::BotList, rpc.seq_id, list.encode_to_vec()),
             )
             .unwrap();
-
-            // Send tick 2 for both bots, then STALL (stop writing completely) while still
-            // reading outbound BotActionFrames.
-            push_frame(&mut stream, MessageType::BotTickState, &tick_state(1, 2));
-            push_frame(&mut stream, MessageType::BotTickState, &tick_state(2, 2));
 
             let mut received = Vec::new();
             for _ in 0..2 {
@@ -961,6 +960,7 @@ mod tests {
 
         let bots = gw.list_bots().unwrap();
         assert_eq!(bots.len(), 2);
+        mgr.sync(); // Tick 2 must not race admission and emit a pre-cancel movement.
 
         // Start MoveTo on bot 1 and Wait on bot 2.
         let exec1 = wait_for_start(
