@@ -3,8 +3,9 @@ use crate::ipc::bot_eye_height;
 use crate::ipc::proto::v1::BotTickState;
 use crate::nav::BlockPos;
 use crate::vision::{
-    CameraBasis, EntityVisionParams, FogOfWar, FogRayVisitor, HitGrid, NavCell, SemanticFlags,
-    VisibilityFrame, WorldRayBuffer, entity::scan_entities_with_source, scan_retina_with_visitor,
+    CameraBasis, EntityVisionParams, FogOfWar, FogRayVisitor, HitGrid, NavCell, RayHit,
+    SemanticFlags, VisibilityFrame, WorldRayBuffer, entity::scan_entities_with_source,
+    scan_retina_with_visitor,
 };
 
 #[derive(Default)]
@@ -124,6 +125,21 @@ impl BotPerception {
             {
                 state.inventory = old.inventory.take();
             }
+        }
+        if !state.is_alive {
+            // Keep remembered terrain, not a live view or inventory from the old life.
+            // The preview still needs an addressable centre pixel on a dead first tick.
+            state.inventory = None;
+            state.inventory_hash = 0;
+            state.raycast = None;
+            self.entities.clear();
+            self.visibility = VisibilityFrame::default();
+            if self.hits.as_slice().is_empty() {
+                self.hits.resize(1, 1);
+            }
+            self.hits.as_mut_slice().fill(RayHit::miss(self.max_dist));
+            self.state = Some(state);
+            return;
         }
         observe(self, &state);
         self.visibility.update(&state, &self.hits);

@@ -111,6 +111,15 @@ pub enum CommandError {
     Shutdown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RespawnError {
+    UnknownBot,
+    StaleActor,
+    StaleEpoch,
+    NotObservedDead,
+    Shutdown,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct ActionOutput {
     pub session_id: u64,
@@ -321,6 +330,30 @@ impl BotManager {
             return Err(CommandError::Shutdown);
         }
         reply_rx.recv().map_err(|_| CommandError::Shutdown)?
+    }
+
+    /// Queue an explicit respawn on the bot's normal FIFO after observing death.
+    /// Success means enqueued, not alive: wait for a fresh live observation/epoch.
+    pub fn request_respawn(
+        &self,
+        handle: BotHandle,
+        epoch: ControlEpoch,
+    ) -> Result<(), RespawnError> {
+        if self.stopped {
+            return Err(RespawnError::Shutdown);
+        }
+        let idx = self
+            .worker_for(handle.bot_id)
+            .ok_or(RespawnError::UnknownBot)?;
+        let (reply, rx) = mpsc::sync_channel(1);
+        if !self.inboxes[idx].push_cmd(WorkerCmd::Respawn {
+            handle,
+            epoch,
+            reply,
+        }) {
+            return Err(RespawnError::Shutdown);
+        }
+        rx.recv().map_err(|_| RespawnError::Shutdown)?
     }
 
     pub fn query_epoch(&self, bot_id: BotId) -> Result<ControlEpoch, CommandError> {

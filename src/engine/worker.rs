@@ -4,11 +4,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::control::BotActionBuilder;
 use crate::ipc::proto::v1::BotEventBatch;
 use crate::runtime::{BotActor, BotId, ControlEpoch, RuntimeOutput};
 
 use super::{
-    ActionOutput, BotCommand, CommandError, CommandReply, EngineEvent, StateInput, WorldProvider,
+    ActionOutput, BotCommand, BotHandle, CommandError, CommandReply, EngineEvent, RespawnError,
+    StateInput, WorldProvider,
 };
 
 pub(super) enum WorkerCmd {
@@ -26,6 +28,11 @@ pub(super) enum WorkerCmd {
     Command {
         cmd: BotCommand,
         reply: SyncSender<Result<CommandReply, CommandError>>,
+    },
+    Respawn {
+        handle: BotHandle,
+        epoch: ControlEpoch,
+        reply: SyncSender<Result<(), RespawnError>>,
     },
     QueryEpoch {
         bot_id: BotId,
@@ -213,7 +220,9 @@ impl WorkerInbox {
 }
 
 fn coalesce_state(old: &mut StateInput, mut new: StateInput) {
-    if new.state.inventory.is_none()
+    if old.state.is_alive
+        && new.state.is_alive
+        && new.state.inventory.is_none()
         && new.state.inventory_hash != 0
         && old.state.inventory_hash == new.state.inventory_hash
     {
@@ -391,6 +400,13 @@ impl<W: WorldProvider> Worker<W> {
                 let res = self.apply_command(cmd);
                 let _ = reply.send(res);
             }
+            WorkerCmd::Respawn {
+                handle,
+                epoch,
+                reply,
+            } => {
+                let _ = reply.send(self.request_respawn(handle, epoch));
+            }
             WorkerCmd::QueryEpoch { bot_id, reply } => {
                 let res = self
                     .bots
@@ -400,6 +416,32 @@ impl<W: WorldProvider> Worker<W> {
                 let _ = reply.send(res);
             }
         }
+    }
+
+    fn request_respawn(&self, handle: BotHandle, epoch: ControlEpoch) -> Result<(), RespawnError> {
+        let entry = self
+            .bots
+            .get(&handle.bot_id)
+            .ok_or(RespawnError::UnknownBot)?;
+        if entry.actor_gen != handle.actor_gen {
+            return Err(RespawnError::StaleActor);
+        }
+        if entry.actor.control_epoch() != epoch {
+            return Err(RespawnError::StaleEpoch);
+        }
+        if entry
+            .actor
+            .observation()
+            .is_none_or(|obs| obs.state.is_alive)
+        {
+            return Err(RespawnError::NotObservedDead);
+        }
+        self.actions_tx
+            .send(ActionOutput {
+                session_id: self.session_id,
+                frame: BotActionBuilder::new(handle.bot_id.0).respawn().build(),
+            })
+            .map_err(|_| RespawnError::Shutdown)
     }
 
     fn apply_command(&mut self, cmd: BotCommand) -> Result<CommandReply, CommandError> {

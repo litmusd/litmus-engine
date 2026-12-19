@@ -392,6 +392,82 @@ fn multi_worker_replay_matches_direct_actor_per_bot() {
 }
 
 #[test]
+fn respawn_requires_current_dead_actor_and_a_fresh_live_tick_to_resume_control() {
+    let (mut mgr, actions, events, _) = setup(1);
+    let id = BotId(1);
+    let handle = mgr.add_bot(id).unwrap();
+    let epoch = mgr.query_epoch(id).unwrap();
+    let start = |epoch| BotCommand::Start {
+        handle,
+        epoch,
+        request: wait_req(10),
+    };
+    let observe = |tick, alive| {
+        let mut input = state_input(1, tick, Advancement::Realtime);
+        input.state.is_alive = alive;
+        assert!(mgr.router().route_state(input));
+        mgr.sync();
+    };
+    assert_eq!(
+        mgr.request_respawn(handle, epoch),
+        Err(RespawnError::NotObservedDead)
+    );
+    observe(1, true);
+    assert_eq!(
+        mgr.request_respawn(handle, epoch),
+        Err(RespawnError::NotObservedDead)
+    );
+    mgr.send_command(start(epoch)).unwrap();
+    mgr.router().route_events(damage_batch(1, 2));
+    observe(2, false);
+    observe(3, false);
+    let death = events.try_recv().unwrap();
+    assert_eq!(
+        death.result.unwrap().status,
+        OperationStatus::Interrupted(InterruptReason::Death)
+    );
+    assert!(events.try_recv().is_err());
+    let dead = death.control_epoch;
+    assert_eq!(
+        mgr.request_respawn(handle, epoch),
+        Err(RespawnError::StaleEpoch)
+    );
+    mgr.request_respawn(handle, dead).unwrap();
+    let frames = drain_all(&actions);
+    assert_eq!(frames.len(), 2);
+    assert!(frames[0].frame.has_movement && frames[0].frame.forward == 0.0);
+    assert_eq!(
+        frames[1].frame,
+        crate::control::BotActionBuilder::new(1).respawn().build()
+    );
+    observe(2, true); // Stale live state cannot reopen admission.
+    assert_eq!(
+        mgr.send_command(start(dead)),
+        Err(CommandError::Start(StartError::Dead))
+    );
+    observe(4, true);
+    let fresh = events.try_recv().unwrap();
+    assert_eq!(fresh.reflex_started, Some(InterruptReason::Respawned));
+    assert!(fresh.result.is_none());
+    assert_eq!(fresh.actor_gen, handle.actor_gen);
+    assert_eq!(
+        mgr.send_command(start(dead)),
+        Err(CommandError::Start(StartError::StaleEpoch))
+    );
+    mgr.send_command(start(fresh.control_epoch)).unwrap();
+    mgr.remove_bot(id).unwrap();
+    assert_eq!(
+        mgr.request_respawn(handle, dead),
+        Err(RespawnError::UnknownBot)
+    );
+    mgr.add_bot(id).unwrap();
+    assert_eq!(
+        mgr.request_respawn(handle, dead),
+        Err(RespawnError::StaleActor)
+    );
+}
+
+#[test]
 fn stale_handle_and_epoch_rejected_without_mutating_replacement() {
     let (mut mgr, _actions_rx, events_rx, _) = setup(2);
     let router = mgr.router();

@@ -7,18 +7,20 @@ use std::time::{Duration, Instant};
 use litmus_engine::control::{BotActionBuilder, MovementInput};
 use litmus_engine::engine::{
     ActionOutput, BotCommand, BotHandle, BotManager, CommandError, CommandReply, EngineConfig,
-    EngineEvent, Gateway, GatewayConfig, GatewayError, SharedWorld,
+    EngineEvent, Gateway, GatewayConfig, GatewayError, RespawnError, SharedWorld,
 };
-use litmus_engine::ipc::proto::v1::{BotSpawnRequest, ObservationProfile};
-use litmus_engine::ipc::{ClientError, LitmusClient};
+use litmus_engine::ipc::proto::v1::{
+    BotEventType, BotSpawnRequest, BotTickState, ObservationProfile,
+};
+use litmus_engine::ipc::{ClientError, LitmusClient, ServerPush};
 use litmus_engine::nav::BlockPos;
 use litmus_engine::operation::{
-    LookAtRequest, MoveToRequest, OperationRejection, OperationStatus, WaitRequest,
+    InterruptReason, LookAtRequest, MoveToRequest, OperationRejection, OperationStatus, WaitRequest,
 };
 use litmus_engine::runtime::{BotId, OperationRequest, StartError};
 
 const LANES: [i32; 2] = [0, 6];
-// Both ignored tests use the same exclusive server and empty bot registry.
+// All ignored tests use the same exclusive server and empty bot registry.
 static SERVER: Mutex<()> = Mutex::new(());
 
 struct Fixture {
@@ -272,6 +274,283 @@ fn with_live_pair(
         fixture.ids.retain(|&other| other != id);
     }
     assert!(fixture.gateway.list_bots().unwrap().is_empty());
+}
+
+fn lethal_damage(name: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::FileTypeExt;
+    assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    let path = std::env::var("LITMUS_DISPOSABLE_CONSOLE").unwrap();
+    assert!(std::fs::metadata(&path).unwrap().file_type().is_fifo());
+    // Opening both ends on Linux avoids blocking forever on a stale console FIFO.
+    let mut console = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    writeln!(console, "damage {name} 100 minecraft:generic").unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable flat platform, world spawn at 0 61 0 and writable server console FIFO"]
+fn lethal_damage_retains_identity_until_explicit_despawn() {
+    with_live_pair(|fixture, manager, _, actions, events| {
+        let handles = attach(manager, fixture);
+        let [a, b] = [handles[0], handles[1]];
+        let wait = |ticks| OperationRequest::Wait(WaitRequest { ticks });
+        run_pair(manager, &events, &handles, [wait(70); 2]); // Spawn immunity.
+        let bots = fixture.gateway.list_bots().unwrap();
+        let before = bots.iter().find(|bot| bot.bot_id == a.bot_id.0).unwrap();
+        let epoch = manager.query_epoch(a.bot_id).unwrap();
+        let start = |handle, epoch, request| BotCommand::Start {
+            handle,
+            epoch,
+            request,
+        };
+        let begin = |manager: &BotManager, handle: BotHandle, request| {
+            let epoch = manager.query_epoch(handle.bot_id).unwrap();
+            let CommandReply::Started { execution_id, .. } =
+                manager.send_command(start(handle, epoch, request)).unwrap()
+            else {
+                panic!()
+            };
+            execution_id
+        };
+        let second = begin(manager, b, wait(60));
+        let first = begin(manager, a, wait(200));
+        lethal_damage(&before.name);
+        let next = || {
+            let event = events.recv_timeout(Duration::from_secs(6)).unwrap();
+            eprintln!("{event:?}");
+            event
+        };
+        let death = next();
+        assert_eq!(death.bot_id, a.bot_id);
+        assert_eq!(death.actor_gen, a.actor_gen);
+        assert_eq!(death.reflex_started, Some(InterruptReason::Death));
+        let result = death.result.unwrap();
+        assert_eq!(result.execution_id, first);
+        assert_eq!(
+            result.status,
+            OperationStatus::Interrupted(InterruptReason::Death)
+        );
+        let dead = death.control_epoch;
+        assert_ne!(dead, epoch);
+        assert_eq!(
+            manager.send_command(start(a, epoch, wait(5))),
+            Err(CommandError::Start(StartError::StaleEpoch))
+        );
+        assert_eq!(
+            manager.send_command(start(a, dead, wait(5))),
+            Err(CommandError::Start(StartError::Dead))
+        );
+        assert_eq!(
+            manager.request_respawn(a, epoch),
+            Err(RespawnError::StaleEpoch)
+        );
+        // Wait well past the death animation without requesting respawn. No new
+        // controller session, actor, or subscription should be needed.
+        let other = next();
+        assert_eq!(other.bot_id, b.bot_id);
+        let result = other.result.unwrap();
+        assert_eq!(result.execution_id, second);
+        assert_eq!(result.status, OperationStatus::Completed);
+        assert!(
+            fixture
+                .gateway
+                .list_bots()
+                .unwrap()
+                .iter()
+                .any(|bot| bot.bot_id == before.bot_id && !bot.alive)
+        );
+        manager.request_respawn(a, dead).unwrap();
+        let respawn = next();
+        assert_eq!(respawn.bot_id, a.bot_id);
+        assert_eq!(respawn.actor_gen, a.actor_gen);
+        assert_eq!(respawn.reflex_started, Some(InterruptReason::Respawned));
+        assert!(respawn.result.is_none());
+        assert_ne!(respawn.control_epoch, dead);
+        assert_eq!(
+            manager.send_command(start(a, dead, wait(5))),
+            Err(CommandError::Start(StartError::StaleEpoch))
+        );
+        let after = fixture.gateway.list_bots().unwrap();
+        assert!(
+            after
+                .iter()
+                .any(|bot| bot.bot_id == before.bot_id && bot.uuid == before.uuid && bot.alive)
+        );
+        run_pair(manager, &events, &handles, [wait(5); 2]);
+        // Retire the route as well as the physical fake, then inject a delayed frame.
+        let last = begin(manager, a, wait(100));
+        assert!(
+            fixture
+                .gateway
+                .despawn_bot(a.bot_id.0, "retire")
+                .unwrap()
+                .removed
+        );
+        fixture.ids.remove(0);
+        manager.remove_bot(a.bot_id).unwrap();
+        let retired = next().result.unwrap();
+        assert_eq!(retired.execution_id, last);
+        assert_eq!(
+            retired.status,
+            OperationStatus::Interrupted(InterruptReason::ControllerStop)
+        );
+        assert_eq!(
+            manager.request_respawn(a, dead),
+            Err(RespawnError::UnknownBot)
+        );
+        actions
+            .send(ActionOutput {
+                session_id: manager.current_session(),
+                frame: BotActionBuilder::new(a.bot_id.0).respawn().build(),
+            })
+            .unwrap();
+        let survivor = begin(manager, b, wait(5));
+        assert_eq!(next().result.unwrap().execution_id, survivor);
+        let remaining = fixture.gateway.list_bots().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].bot_id, b.bot_id.0);
+        assert!(events.try_recv().is_err());
+    });
+}
+
+// No worker sends stops here. Check the server-side transitions and unchanged inventory hash.
+#[test]
+#[ignore = "requires disposable flat platform, world spawn at 0 61 0 and writable server console FIFO"]
+fn lethal_damage_clears_held_input_and_refreshes_inventory() {
+    let _exclusive = SERVER.lock().unwrap_or_else(|err| err.into_inner());
+    let (mut client, _) = LitmusClient::connect_and_auth(
+        std::env::var("LITMUS_DISPOSABLE_SOCKET").unwrap(),
+        &std::env::var("LITMUS_AUTH_TOKEN").unwrap(),
+        "life-check",
+        true,
+    )
+    .unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(6)))
+        .unwrap();
+    assert!(client.list_bots().unwrap().is_empty());
+    let bot = client
+        .spawn_bot(BotSpawnRequest {
+            name: format!("life_{}", std::process::id()),
+            dimension: "minecraft:overworld".into(),
+            x: 0.5,
+            y: 61.,
+            z: 0.5,
+            ..Default::default()
+        })
+        .unwrap();
+    let id = bot.bot_id;
+    struct Cleanup<'a>(&'a mut LitmusClient, u32);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            if !matches!(self.0.despawn_bot(self.1, "life check complete"), Ok(reply) if reply.removed)
+            {
+                eprintln!("check disposable server for bot {}", self.1);
+            }
+        }
+    }
+    let cleanup = Cleanup(&mut client, id);
+    check_held_input(cleanup.0, id, &bot.name);
+    drop(cleanup);
+    assert!(client.list_bots().unwrap().is_empty());
+}
+
+fn next_state(
+    client: &mut LitmusClient,
+    id: u32,
+    signals: &mut Vec<(u64, BotEventType)>,
+) -> Box<BotTickState> {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        assert!(Instant::now() < deadline, "missing state for bot {id}");
+        match client.next_push().unwrap() {
+            ServerPush::BotEventBatch(batch) if batch.bot_id == id => {
+                for event in batch.events {
+                    signals.push((batch.server_tick, event.r#type()));
+                }
+            }
+            ServerPush::BotTickState(s) if s.bot_id == id => {
+                if signals
+                    .last()
+                    .is_some_and(|(tick, _)| *tick == s.server_tick)
+                {
+                    eprintln!(
+                        "bot={id} tick={} entity={} alive={} events={signals:?}",
+                        s.server_tick, s.entity_id, s.is_alive
+                    );
+                }
+                return s;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_held_input(client: &mut LitmusClient, id: u32, name: &str) {
+    let mut signals = Vec::new();
+    let mut next = |client: &mut LitmusClient| next_state(client, id, &mut signals);
+    let initial = next(client);
+    assert!(initial.inventory.is_some());
+    for _ in 0..70 {
+        next(client);
+    }
+    let forward = || {
+        BotActionBuilder::new(id).movement(MovementInput {
+            forward: 1.,
+            ..Default::default()
+        })
+    };
+    client.send_action(forward()).unwrap();
+    for _ in 0..6 {
+        next(client);
+    }
+    let moving = next(client);
+    assert!(moving.z > initial.z + 0.5);
+    lethal_damage(name);
+    let dead = loop {
+        let s = next(client);
+        assert!(s.server_tick < moving.server_tick + 30);
+        if !s.is_alive {
+            break s;
+        }
+    };
+    assert!(dead.inventory.is_none() && dead.raycast.is_none());
+    client.send_action(forward()).unwrap();
+    for _ in 0..25 {
+        assert!(!next(client).is_alive);
+    }
+    client.send_action(forward().respawn()).unwrap();
+    let fresh = loop {
+        let s = next(client);
+        assert!(s.server_tick < dead.server_tick + 60);
+        if s.is_alive {
+            break s;
+        }
+    };
+    assert_eq!(fresh.inventory_hash, initial.inventory_hash);
+    assert!(fresh.inventory.is_some());
+    client.send_action(forward().respawn()).unwrap(); // Duplicate while alive.
+    for _ in 0..10 {
+        let s = next(client);
+        assert!((s.z - fresh.z).abs() < 0.05 && (s.x - fresh.x).abs() < 0.05);
+    }
+    signals.retain(|(_, kind)| {
+        matches!(
+            kind,
+            BotEventType::BotEventDeath | BotEventType::BotEventRespawn
+        )
+    });
+    assert_eq!(
+        signals,
+        [
+            (dead.server_tick, BotEventType::BotEventDeath),
+            (fresh.server_tick, BotEventType::BotEventRespawn)
+        ]
+    );
 }
 
 #[test]

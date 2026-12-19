@@ -37,6 +37,36 @@ fn inventory_is_carried_only_with_a_matching_nonzero_hash() {
 }
 
 #[test]
+fn dead_observations_cannot_see_learn_or_carry_inventory_across_lives() {
+    let mut actor = ready();
+    let hits = floor();
+    let mut live = view(11, 0, &hits);
+    live.state.inventory_hash = 7;
+    live.state.inventory = Some(InventoryState::default());
+    actor.tick(live);
+    let mut dead = view(12, 10, &hits);
+    dead.state.is_alive = false;
+    dead.state.inventory_hash = 7;
+    dead.state.raycast = Some(Default::default());
+    actor.tick(dead);
+    let obs = actor.observation().unwrap();
+    assert!(obs.state.inventory.is_none() && obs.state.raycast.is_none());
+    assert!(obs.visible_entities.is_empty());
+    let debug = actor.perception_debug().unwrap();
+    assert!(!debug.visibility.is_current(obs.state));
+    assert!(!debug.hits.get(0, 0).hit);
+    assert!(debug.fog.is_standable(0, 64, 2));
+    assert!(!debug.fog.is_standable(0, 64, 10));
+    let mut respawn = view(13, 0, &hits);
+    respawn.state.inventory_hash = 7;
+    actor.tick(respawn);
+    assert!(actor.observation().unwrap().state.inventory.is_none());
+    actor
+        .start_operation(actor.control_epoch(), request())
+        .unwrap();
+}
+
+#[test]
 fn borrowed_views_reflect_latest_observation_and_command_state() {
     let mut actor = ready();
     let id = actor
