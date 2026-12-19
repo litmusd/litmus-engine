@@ -1,12 +1,12 @@
 # Litmus bot behavior — engineering handoff
 
-**Next design review: [Stage 3.4 — Verification & diagnostics](docs/stage_3_plan.md).** As of 2026-12-17, Stages 1, 2, and 3.1–3.3 (`BotManager`, `WorkerPool`, `SharedWorld`, split UDS `Gateway`, and the runnable `litmus-engine` binary) are implemented and verified offline. The [live checklist](examples/vision_preview/README.md#verification) and live multi-bot server run are still pending. No Go backend exists yet.
+**Next design review: server-side control ownership on disconnect.** As of 2026-12-19 the [Stage 3.4 verification pass](docs/stage_3_4.md) is recorded, not a live readiness sign-off. Two-bot movement and idle reconnect passed on Fabric. A moving bot continued after disconnect, deep-water exit failed and Carpet removed a dead bot before same-ID respawn. The [interactive checklist](examples/vision_preview/README.md#verification) is still open. No Go backend exists yet.
 
 | Status | Where to start |
 | --- | --- |
 | Shipped in the checkout | Stage 1–2 single-bot runtime & `vision_preview`; Stage 3.1–3.3 concurrent `BotManager`, `WorkerPool`, `SharedWorld`, split UDS `Gateway`, and `src/main.rs` (`src/engine/`). See [implementation map](#what-is-implemented). |
-| Evidence | [120 baseline tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md); [Stage 3.1–3.3 offline tests (131 total)](docs/stage_3_plan.md#33-execution-note). |
-| Next decision | Review [Stage 3.3 evidence](docs/stage_3_plan.md#33-execution-note) and run Stage 3.4 (multi-bot benchmarks/RSS, live server verification, and lightweight diagnostics only where justified). |
+| Evidence | [120 baseline tests, repeat measurements and 200,000-tick soak](docs/runtime_verification.md); [135 offline tests, opt-in planner and live tests, worker sweep and fault injection](docs/stage_3_4.md). |
+| Next decision | Decide which session may control a bot and when the server must release held input. Keep the four-worker default; avoid synchronized command bursts. |
 
 ### Runtime execution note
 
@@ -22,11 +22,11 @@
 1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
 2. Check the checkout rather than assuming a particular branch or remote state. Reference points: `dc259fc` (Stage 1 integration), `91686d8` (shallow-water fix), `6c1639b` (Stage 2.6), `cfdda6e` (offline baseline), `494416c` (extended benchmark).
 3. From `litmus-engine`, run `git status --short --branch`, `git log -6 --oneline`, and `git merge-base --is-ancestor 494416c HEAD` (expect exit 0 on this history). If history differs, verify the runtime and benchmark sources before proceeding. Inspect staged and unstaged changes in each repo you touch. Don't reset or overwrite existing work.
-4. Check for live feedback. Read the [Stage 3 plan](docs/stage_3_plan.md), [src/engine/gateway.rs](src/engine/gateway.rs), and [src/main.rs](src/main.rs) before running Stage 3.4 (multi-bot benchmarks/RSS, fault-injection verification, live server checks, and minimal diagnostics).
+4. Check for live feedback. Read the [Stage 3 plan](docs/stage_3_plan.md), [verification findings](docs/stage_3_4.md), [gateway](src/engine/gateway.rs) and [host](src/main.rs). Use a disposable world for live work; never assume that a local socket is a test instance.
 
 **Copyable opening prompt:**
 
-> Read the workspace AGENTS.md, litmus-engine/HANDOFF.md, docs/runtime_verification.md and docs/stage_3_plan.md in the engine repo. Check for live feedback and propose a focused Stage 3.4 verification & diagnostics pass (multi-bot latency/RSS measurements including active planners, fault-injection checks, and minimal counters only where measurements justify them). Wait for approval before implementing.
+> Read the workspace and mods AGENTS.md, litmus-engine/HANDOFF.md and docs/stage_3_4.md. Inspect server session teardown and Carpet input handling. Propose a minimal control-ownership policy and a live disconnect regression test covering an observer and a replacement owner. Wait for design approval before changing behavior.
 
 ## What we're building and why
 
@@ -42,7 +42,7 @@ The goal is autonomous Minecraft bots that act on **their own observations**, no
 
 ### Repositories and workflow
 
-- `litmus-engine/` (this repo): Rust perception, navigation, operations, reflexes, IPC client, previewer, and Stage 3.1–3.3 multi-bot engine host (`src/engine/`, `src/main.rs`). Live multi-bot verification is still pending.
+- `litmus-engine/` (this repo): Rust perception, navigation, operations, reflexes, IPC client, previewer, and Stage 3.1–3.3 multi-bot engine host (`src/engine/`, `src/main.rs`). Stage 3.4 adds `examples/engine_bench.rs`, `--diagnostics` and `tests/live_engine.rs`.
 - `../litmus-mods/`: Java Minecraft server integration (`litmus-server`, Fabric/Carpet, Gradle). Read its `AGENTS.md` before changes. Preserve unrelated files.
 - `../litmus-proto/`: canonical shared Protobuf schema, currently `litmus/server/v1/server.proto`. No Go↔engine behavior transport yet. Do not edit generated bindings. The Java server protocol and a future controller protocol are different boundaries.
 - Workspace references: `../architecture_plan.md`, `../architecture_plan_plain.md`, `../rust_vision_nav_design.md`. Older proposals mention `litmus-rust`, Tokio or features not yet built. Use the current checkout and the decisions below over older aspirational descriptions.

@@ -1,5 +1,7 @@
 # Stage 2.7 — offline runtime baseline
 
+Historical snapshot. See [Stage 3.4](stage_3_4.md) for the concurrent sweep, planner measurements, event ingress and disconnect tests, live Fabric results and remaining blockers.
+
 2026-12-15, Rust 1.100.1, Linux. Actor implementation at `6c1639b`. No live server or worker pool was exercised. This is a measurement of the current checkout on one host, not a capacity guarantee.
 
 ## Correctness

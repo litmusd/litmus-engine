@@ -1,6 +1,6 @@
 # Stage 3 — Engine runtime and infrastructure
 
-**Stage 3.1–3.3 verified offline (2026-12-17); 3.4 proposed.** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
+**Stage 3.1–3.3 implemented; [3.4 verification results and live blockers](stage_3_4.md) recorded 2026-12-19.** The [handoff](../HANDOFF.md) describes the working single-bot runtime (Stages 1–2) and later stages. The [verification record](runtime_verification.md) distinguishes offline results from pending live checks.
 
 The earlier synchronous 3.1–3.2 prototype in `src/engine/` (`ActorSlot`, `PendingControl`, `Owners`, and the 5-state `Supervisor` FSM) has been replaced by the simpler **Worker Pool + Thin Bot Manager** implementation (`src/engine/{mod,worker,tests}.rs`). Stages 1–2 (`BotActor`, operations, reflexes, vision, navigation, and `vision_preview`) remain unchanged.
 
@@ -8,7 +8,7 @@ The goal is a runnable Rust engine that manages multiple bots against Minecraft 
 
 ## Design principles (why we simplified)
 
-The Stage 2.7 measurements show one full-camera tick takes ~0.56 ms, so a small fixed pool of 4 CPU threads comfortably serves 32–128 bots at 20 TPS (50 ms budget) over a single `litmus-server` connection.
+The Stage 2.7 measurements show one full-camera tick takes ~0.56 ms. Stage 3.4 supports a four-thread starting default for this host, not a live capacity guarantee: 128 active bots fit the 50 ms budget in offline batches, but simultaneous operation starts plus the first tick frequently exceeded it.
 
 To keep the engine small, readable, and easy to maintain:
 
@@ -89,11 +89,11 @@ litmus-server (UDS)
 
 **Offline evidence:** `cargo test --locked --all-targets` passed **131 tests** (128 previous + 3 mock-`UnixListener` + real-SHM gateway tests covering stalled inbound reads with prompt outgoing stops and 2-bot isolation, disconnect/reconnect with reused `BotId` dropping stale frames and waiting for fresh state, and `ServerError`/EOF failing pending RPCs promptly). Release `engine::` tests (11/11), doc tests, all-target Clippy (`-D warnings`), release `litmus-engine` binary build + `--help`, and `vision_preview --demo --once --ascii` passed. Live `litmus-server` run remains pending.
 
-## Decisions still open
+## 3.4 execution note
 
-- **Gateway I/O at 3.3:** default to dedicated blocking reader/writer threads on a cloned `UnixStream`. Consider Tokio only if future multi-connection management justifies a new dependency; keep CPU worker threads separate either way (DDA and A* have no async yield points). No new production dependency is approved.
-- **Stalled state stream with ongoing events at 3.1:** `ReflexController`'s detector buffers event signals until an applicable state arrives. Bound the per-bot event queue in `WorkerInbox` explicitly (e.g., fold/coalesce older signal flags or cap per bot) so a stalled state stream cannot grow memory without bound.
-- **Worker count sizing at 3.4:** measure active planner memory, varied scenes, and multi-worker tail latency before choosing a default worker count.
+[Measurements, commands, failure paths and limitations](stage_3_4.md) cover the concurrent worker sweep, planner complexity, fault injection, diagnostics and disposable two-bot Fabric run. Keep four workers as a configurable default, bounded event folding and dedicated blocking reader/writer threads. `--diagnostics` logs worker snapshots; no new dependencies.
+
+**Open before live readiness:** agree server-side control ownership and disconnect cleanup; investigate deep-water exit, death/respawn semantics and terrain publication when an empty section becomes occupied. Finish the interactive preview checklist separately. Stage 4 is not implemented.
 
 ## Outside Stage 3
 
