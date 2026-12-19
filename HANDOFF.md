@@ -1,17 +1,18 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume at [Stage 3.5.3 — death, despawn and respawn](docs/stage_3_plan.md#353-death-despawn-and-respawn).** Start with investigation and design review. Whether a logical bot keeps its ID across death is **not decided**. Stages 3.5.1 and 3.5.2 are implemented and verified on a disposable Fabric server. Stage 4 and the Go backend have not started.
+**Resume at [Stage 3.5.4 — empty-section updates](docs/stage_3_plan.md#later-stage-3-work).** Investigate `TargetNotVisible` at y=64. Stages 3.5.1–3.5.3 are verified on disposable Fabric. Lethal damage preserves logical identity (Option A); respawn is explicit. Stage 4 and the Go backend have not started.
 
 | Status | Where to start |
 | --- | --- |
 | Shipped in the checkout | Stage 1–2 single-bot runtime & `vision_preview`; Stage 3.1–3.3 concurrent `BotManager`, `WorkerPool`, `SharedWorld`, split UDS `Gateway`, and `src/main.rs` (`src/engine/`). See [implementation map](#what-is-implemented). |
-| Latest verification | [Stage 3.5.2](docs/stage_3_5_2.md): 136 Rust offline tests, 14 Java core tests, 13 opt-in live swim tests, original deep crossing 10/10. Wide water needed a second camera angle; the sealed bank used the old 600-tick deadline (now 400 by default). |
+| Latest verification | [Stage 3.5.3](docs/stage_3_plan.md#353-death-despawn-and-respawn): 139 Rust offline tests, 15 Java core tests, 4 live engine tests and 13 [live swim tests](docs/stage_3_5_2.md). A separate sealed-bank probe stopped at exactly 400 elapsed ticks. |
 | Earlier evidence | [Stage 3.4 worker sweep and live findings](docs/stage_3_4.md); [3.5.1 exclusive control and disconnect cleanup](docs/stage_3_plan.md#351-execution-note). Keep four workers by default. One authenticated connection controls all bots; no observers. |
-| Remaining Stage 3 work | 3.5.3 lifecycle → 3.5.4 empty-section updates → 3.5.5 interactive checks and regressions. See the [remaining plan](docs/stage_3_plan.md#353-death-despawn-and-respawn). |
+| Remaining Stage 3 work | 3.5.4 empty-section updates → 3.5.5 interactive checks and regressions. See the [remaining plan](docs/stage_3_plan.md#later-stage-3-work). |
 
 ### Runtime execution note
 
 - Call `ingest_events` before the corresponding or next coalesced state. `tick_world(state, &world, advancement)` and trusted synthetic `tick` share validation, observation updates, reflexes and execution. Dimension changes clear fog; same-dimension respawn retains it. Frozen observations refresh perception without spending simulation time.
+- On `Death`, keep the actor and subscription; call `BotManager::request_respawn(handle, death_epoch)` when ready. Wait for a fresh live observation and use its new epoch. Old operations never resume. Explicit despawn retires the server bot; also remove its local route. Carpet `/kill` is removal, not a lethal-damage test.
 - Supply a `WorldView` for the bot's current dimension and position. Share the immutable retina and palette; actors retain only their own camera buffers and knowledge. `observation()` exposes state and visible entities with source ticks. `perception_debug()` borrows hits, fog and visibility. Missing inventory is unknown; only a matching nonzero hash carries a snapshot forward.
 - Capture `control_epoch()` when requesting a decision. `start_operation(epoch, request)` returns a bot-scoped execution ID. Normal ticks, completion and failure preserve the epoch. Cancellation, `abort_control_epoch(epoch)`, reset and new reflex incidents invalidate old decisions. Epoch abort never overrides active recovery. Privileged reset clears perception, pending signals, reflexes and clock, not the execution counter. Tokens are scoped to the actor lifetime; session replacement is a Stage 3 concern.
 - `RuntimeOutput` separates terminal `result` from `reflex_started` and `reflex_report`. A recovery may be preempted by a new incident in one frame. Interrupted operations never resume. Check `navigation_blocked()` even if `active_reflex()` is empty after timeout.
@@ -21,13 +22,13 @@
 ## Start here in a new harness
 
 1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
-2. Check both repositories. Stage 3.5.2 requires **both** `litmus-engine` `24bab10` and `litmus-mods` `133eeb9`. Both were local commits at handoff. From `litmus-engine`, check `git merge-base --is-ancestor 24bab10 HEAD` and `git -C ../litmus-mods merge-base --is-ancestor 133eeb9 HEAD`. If either fails, verify the checkout before testing. No schema change was needed.
+2. Check both repositories. Stage 3.5.3 requires **both** `litmus-engine` `7a2b4ac` and `litmus-mods` `fb92400`. Both were local commits at handoff. From `litmus-engine`, check `git merge-base --is-ancestor 7a2b4ac HEAD` and `git -C ../litmus-mods merge-base --is-ancestor fb92400 HEAD`. If either fails, verify the checkout before testing. No schema change was needed.
 3. Inspect `git status -sb`, `git diff` and `git diff --cached` in each affected repository. At handoff, `src/action/locomotion.rs` and `src/nav/astar.rs` had unrelated unstaged formatting changes; `../litmus-mods/eula=true` was untracked. Preserve them and any newer user changes.
 4. The disposable test server was stopped. Do not assume the existing dev server is disposable or has the new mod. Use a separate server directory, world, socket, SHM path and temporary token. A Gradle working-directory override alone previously failed to isolate the world. For lifecycle tests start from the [two-bot fixture](docs/stage_3_4.md#repeatable-two-bot-smoke-test), not the swim pools. Do not run the engine and preview against the same server simultaneously.
 
 **Copyable opening prompt:**
 
-> Resume Stage 3.5.3 only. Read the workspace and repository AGENTS.md, litmus-engine/HANDOFF.md and the 3.5.3 section of docs/stage_3_plan.md. Trace lethal damage versus explicit despawn through Carpet, Java registration and subscriptions, and Rust actor state. Propose identity and respawn semantics, alternatives and a disposable live regression test. Wait for design approval before implementing. Preserve unrelated changes.
+> Resume Stage 3.5.4 only. Read the workspace and repository AGENTS.md, litmus-engine/HANDOFF.md, docs/stage_3_plan.md and the y=64 finding in docs/stage_3_4.md. Compare adding a platform to an observed empty section versus a prepopulated section on a disposable server. Trace SHM publication, client mapping and sight lines before proposing a fix. Preserve unrelated changes.
 
 ## What we're building and why
 
