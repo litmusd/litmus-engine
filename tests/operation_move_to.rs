@@ -209,7 +209,7 @@ fn displacement_replans_from_actual_feet_and_exhausts_finite_budget() {
 fn skipped_ticks_count_toward_budgets_and_duplicates_do_not_advance() {
     for (n, reason) in [
         (100, OperationFailure::NoProgress),
-        (600, OperationFailure::Timeout),
+        (400, OperationFailure::Timeout),
     ] {
         let mut s = Scene::new(3, 0);
         let mut m = s.start();
@@ -221,6 +221,20 @@ fn skipped_ticks_count_toward_budgets_and_duplicates_do_not_advance() {
         assert_eq!(status, OperationStatus::Failed(reason));
         assert!(frame.has_movement && frame.forward == 0.0);
     }
+}
+
+#[test]
+fn default_deadline_stops_once_at_400_elapsed_ticks() {
+    let mut s = Scene::new(3, 0);
+    s.request.no_progress_ticks = 500; // Isolate the overall deadline.
+    let mut m = s.start();
+    s.state.server_tick = 399;
+    assert_eq!(s.tick(&mut m).0, OperationStatus::Running);
+    assert_eq!(m.progress().remaining_ticks, 1);
+    let (status, stop) = s.tick(&mut m);
+    assert_eq!(status, OperationStatus::Failed(OperationFailure::Timeout));
+    assert!(stop.has_movement && stop.forward == 0.0);
+    assert!(!s.tick(&mut m).1.has_movement);
 }
 
 #[test]

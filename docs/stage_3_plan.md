@@ -103,7 +103,7 @@ litmus-server (UDS)
 
 ## 3.5.2 execution note
 
-[Swimming and bank exit](stage_3_5_2.md) passed the original deep crossing ten consecutive times. Rust waits for water contact to request lift; Fabric holds jump underwater and releases it on exit. No change to pathfinding or budgets. A fully sealed exit may still take the full 600 ticks to time out.
+[Swimming and bank exit](stage_3_5_2.md) passed the original deep crossing ten consecutive times. Rust waits for water contact to request lift; Fabric holds jump underwater and releases it on exit. No change to pathfinding or budgets. A fully sealed exit took the old 600-tick limit. Follow-up: the shared `MoveTo` default is now 400 simulated ticks (20 seconds at 20 TPS), including partial continuations; the 100-tick no-progress limit is unchanged.
 
 ## 3.5.3 Death, despawn and respawn
 

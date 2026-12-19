@@ -28,7 +28,7 @@ impl MoveToRequest {
             arrival_radius: 0,
             profile: PathFollower::walking_profile(GaitPolicy::Walk),
             max_replans: 3,
-            timeout_ticks: 600,
+            timeout_ticks: 400,
             no_progress_ticks: 100,
             lookahead: 3,
         }

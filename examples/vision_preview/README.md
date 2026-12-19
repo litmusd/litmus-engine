@@ -33,7 +33,7 @@ Release manual controls and turn off movement/held toggles first. These operatio
 
 ## Execution notes (1.4–1.5)
 
-Fixed and dynamic runs check the current step and two upcoming steps, deferring later checks during a committed jump/drop. Dynamic defaults: 4,000 A* expansions per search, three recovery replans, 100 ticks without completing a step and 600 ticks overall. Productive partial segments continue separately. The HUD reports recovery count, remaining ticks, continuation count and the last failure. Frozen observations do not advance the clock.
+Fixed and dynamic runs check the current step and two upcoming steps, deferring later checks during a committed jump/drop. Dynamic defaults: 4,000 A* expansions per search, three recovery replans, 100 ticks without completing a step and 400 ticks overall (20 seconds at 20 TPS). Productive partial segments continue separately. The HUD reports recovery count, remaining ticks, continuation count and the last failure. Frozen observations do not advance the clock.
 
 ## In-game interruptions (1.6)
 
