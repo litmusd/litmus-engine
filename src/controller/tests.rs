@@ -33,6 +33,40 @@ fn oversized_frames_are_rejected_before_payload_read() {
 }
 
 #[test]
+fn oversized_reply_preserves_request_id_and_next_frame() {
+    let (mut client, mut server) = UnixStream::pair().unwrap();
+    for (request_id, body) in [
+        (
+            12,
+            Body::Bot(pb::Bot {
+                name: "a".repeat(MAX_FRAME),
+                ..Default::default()
+            }),
+        ),
+        (13, Body::Ok(pb::Empty {})),
+    ] {
+        write_response(
+            &mut server,
+            Response {
+                request_id,
+                body: Some(body),
+            },
+        )
+        .unwrap();
+        let mut size = [0; 4];
+        client.read_exact(&mut size).unwrap();
+        let mut data = vec![0; u32::from_le_bytes(size) as usize];
+        client.read_exact(&mut data).unwrap();
+        let reply = Response::decode(&data[..]).unwrap();
+        assert_eq!(reply.request_id, request_id);
+        assert!(matches!(
+            (request_id, reply.body),
+            (12, Some(Body::Error(_))) | (13, Some(Body::Ok(_)))
+        ));
+    }
+}
+
+#[test]
 fn movement_uses_the_walking_profile_and_explicit_water_policy() {
     for allow_water in [false, true] {
         let m = pb::MoveTo {

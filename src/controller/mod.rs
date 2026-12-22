@@ -102,11 +102,18 @@ fn read_request(stream: &mut UnixStream) -> io::Result<Request> {
     Ok(req)
 }
 
-fn write_response(stream: &mut UnixStream, res: Response) -> io::Result<()> {
-    let data = res.encode_to_vec();
-    if data.len() > MAX_FRAME {
-        return Err(io::Error::other("oversized response"));
+fn write_response(stream: &mut UnixStream, mut res: Response) -> io::Result<()> {
+    if res.encoded_len() > MAX_FRAME {
+        if res.request_id == 0 {
+            eprintln!("[controller] oversized live notification dropped");
+            return Ok(());
+        }
+        res.body = Some(Body::Error(api::error(
+            "upstream",
+            "response exceeds frame limit",
+        )));
     }
+    let data = res.encode_to_vec();
     stream.write_all(&(data.len() as u32).to_le_bytes())?;
     stream.write_all(&data)
 }
