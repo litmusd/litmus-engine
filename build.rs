@@ -17,7 +17,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LITMUS_PROTO_DIR");
     println!("cargo:rerun-if-changed={}", server_proto.display());
 
+    let engine_proto = proto_root.join("litmus/engine/v1/engine.proto");
+    println!("cargo:rerun-if-changed={}", engine_proto.display());
     prost_build::Config::new()
-        .compile_protos(&[server_proto], &[proto_root])
-        .expect("failed to compile litmus/server/v1/server.proto");
+        .compile_protos(&[server_proto, engine_proto], &[proto_root])
+        .expect("failed to compile Litmus server and controller protocols");
 }

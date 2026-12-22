@@ -1,3 +1,6 @@
+mod controller;
+
+use std::collections::BTreeMap;
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -19,6 +22,7 @@ struct CliArgs {
     entity_radius: f32,
     reconnect_ms: u64,
     diagnostics: bool,
+    controller_socket: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Option<CliArgs>, String> {
@@ -29,6 +33,7 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
     let mut entity_radius = 64.0f32;
     let mut reconnect_ms = 1000u64;
     let mut diagnostics = false;
+    let mut controller_socket = None;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -38,6 +43,11 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
                 return Ok(None);
             }
             "--diagnostics" => diagnostics = true,
+            "--controller-socket" => {
+                controller_socket = Some(PathBuf::from(
+                    args.next().ok_or("missing controller socket path")?,
+                ));
+            }
             "--socket" => {
                 let v = args.next().ok_or("--socket requires a path")?;
                 socket = Some(PathBuf::from(v));
@@ -91,6 +101,7 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
         entity_radius,
         reconnect_ms,
         diagnostics,
+        controller_socket,
     }))
 }
 
@@ -101,6 +112,7 @@ fn print_usage() {
          Options:\n\
            --socket <path>          Unix domain socket of litmus-server (required)\n\
            --token <token>          Auth token (or set LITMUS_AUTH_TOKEN)\n\
+           --controller-socket <p>  Listen for Go (requires LITMUS_CONTROL_TOKEN)\n\
            --workers <n>            CPU worker threads (default: 4)\n\
            --chunk-radius <n>       Subscribed chunk radius (default: 4)\n\
            --entity-radius <f>      Subscribed entity radius in blocks (default: 64.0)\n\
@@ -144,27 +156,40 @@ fn attach_existing_bots(
     gw: &Gateway,
     mgr: &mut BotManager,
     cfg: &CliArgs,
-) -> Result<usize, Box<dyn std::error::Error>> {
-    let bots = gw.list_bots()?;
-    let mut attached = 0usize;
-    for bot in bots {
-        if mgr.add_bot(BotId(bot.bot_id)).is_ok() {
-            let reply = gw.set_observation_profile(v1::ObservationProfile {
-                bot_id: bot.bot_id,
-                tick_stride: 1,
-                chunk_radius: cfg.chunk_radius,
-                entity_radius: cfg.entity_radius,
-                include_light: false,
-                include_inventory: true,
-                include_raycast: false,
-                semantic_mask_only: false,
-            })?;
-            if confirm_subscription(mgr, BotId(bot.bot_id), reply)? {
-                attached += 1;
-            }
+) -> Result<BTreeMap<u32, String>, Box<dyn std::error::Error>> {
+    let mut names = BTreeMap::new();
+    for bot in gw.list_bots()? {
+        if attach_bot(gw, mgr, cfg, bot.bot_id)? {
+            names.insert(bot.bot_id, bot.name);
         }
     }
-    Ok(attached)
+    Ok(names)
+}
+
+fn attach_bot(
+    gw: &Gateway,
+    mgr: &mut BotManager,
+    cfg: &CliArgs,
+    bot_id: u32,
+) -> Result<bool, String> {
+    let id = BotId(bot_id);
+    mgr.add_bot(id)
+        .map_err(|e| format!("register bot: {e:?}"))?;
+    let result = gw
+        .set_observation_profile(v1::ObservationProfile {
+            bot_id,
+            tick_stride: 1,
+            chunk_radius: cfg.chunk_radius,
+            entity_radius: cfg.entity_radius,
+            include_inventory: true,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())
+        .and_then(|reply| confirm_subscription(mgr, id, reply));
+    if result.is_err() {
+        let _ = mgr.remove_bot(id);
+    }
+    result
 }
 
 fn confirm_subscription(
@@ -206,14 +231,23 @@ fn run(cfg: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     // A worker may emit terminal events while this thread is waiting for RPCs
     // or disconnect acknowledgements. Keep draining through manager shutdown.
+    let controller = cfg
+        .controller_socket
+        .as_deref()
+        .map(controller::listen)
+        .transpose()?;
+    let events = controller.as_ref().map(|c| c.events.clone());
     let logger = thread::Builder::new()
         .name("litmus-event-log".into())
         .spawn(move || {
             for event in events_rx {
                 log_event(&event);
+                if let Some(sink) = &events {
+                    sink.publish(event);
+                }
             }
         })?;
-    let result = run_sessions(&cfg, &world, actions_rx, &mut manager);
+    let result = run_sessions(&cfg, &world, actions_rx, &mut manager, controller.as_ref());
     manager.shutdown();
     logger.join().map_err(|_| "event logger panicked")?;
     result
@@ -224,6 +258,7 @@ fn run_sessions(
     world: &Arc<SharedWorld>,
     actions_rx: mpsc::Receiver<litmus_engine::engine::ActionOutput>,
     manager: &mut BotManager,
+    controller: Option<&controller::Listener>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut gateway = Gateway::new(
         actions_rx,
@@ -235,7 +270,7 @@ fn run_sessions(
 
     loop {
         let session = manager.current_session();
-        match gateway.connect(&gw_cfg, session) {
+        let mut names = match gateway.connect(&gw_cfg, session) {
             Ok(auth) => {
                 eprintln!(
                     "[engine] connected session={} server={} mc={} dims={}",
@@ -245,7 +280,10 @@ fn run_sessions(
                     auth.dimensions.len()
                 );
                 match attach_existing_bots(&gateway, manager, cfg) {
-                    Ok(n) => eprintln!("[engine] attached {n} existing bot(s)"),
+                    Ok(names) => {
+                        eprintln!("[engine] attached {} existing bot(s)", names.len());
+                        names
+                    }
                     Err(err) => {
                         eprintln!("[engine] failed to attach bots: {err}");
                         let _ = gateway.disconnect_and_reset(manager);
@@ -265,9 +303,11 @@ fn run_sessions(
                 thread::sleep(Duration::from_millis(cfg.reconnect_ms));
                 continue;
             }
-        }
+        };
 
-        let reason = if cfg.diagnostics {
+        let reason = if let Some(listener) = controller {
+            listener.serve(cfg, &gateway, manager, &mut names)
+        } else if cfg.diagnostics {
             loop {
                 let notice = gateway
                     .disconnect_rx()
