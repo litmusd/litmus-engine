@@ -1,11 +1,11 @@
 # Litmus bot behavior — engineering handoff
 
-**Resume with [Stage 4 — controller interface](#stage-4--controller-interface) design review.** [Stage 3.5.5](docs/stage_3_5_5.md) completed the Stage 3 verification matrix on disposable Fabric, including scripted interactive checks and two 30-minute sessions. No Stage 4 implementation or Go backend yet.
+**The Go Stage 1 controller API is implemented.** It replaces the proposed Rust-only scripted controller milestone. See [Stage 4 — controller interface](#stage-4--controller-interface), `../litmus-control/README.md` for setup and `../litmus-control/docs/stage_1.md` for two live HTTP acceptance runs. L1/L2 reasoning is still future work.
 
 | Status | Where to start |
 | --- | --- |
 | Shipped in the checkout | Stage 1–2 single-bot runtime & `vision_preview`; Stage 3.1–3.3 concurrent `BotManager`, `WorkerPool`, `SharedWorld`, split UDS `Gateway`, and `src/main.rs` (`src/engine/`). See [implementation map](#what-is-implemented). |
-| Latest verification | [Stage 3.5.5](docs/stage_3_5_5.md): 141 Rust offline tests, 18 Java core tests, 1 live section test, 5 live engine tests and 14 swim/lava tests. Patched soak: 1,141 operations with no missing HUD ticks. Human usability and production deployment are not certified. |
+| Stage 3 verification | [Stage 3.5.5](docs/stage_3_5_5.md): 141 Rust offline tests, 18 Java core tests, 1 live section test, 5 live engine tests and 14 swim/lava tests. Patched soak: 1,141 operations with no missing HUD ticks. Human usability and production deployment are not certified. |
 | Earlier evidence | [Stage 3.4 worker sweep and live findings](docs/stage_3_4.md); [3.5.1 exclusive control and disconnect cleanup](docs/stage_3_plan.md#351-execution-note). Keep four workers by default. One authenticated connection controls all bots; no observers. |
 | Stage 4 considerations | Stagger command bursts (4 workers, 128 simultaneous starts: 8/10 over 50 ms offline). Keep logical identity across death with explicit respawn. Reject stale commands. |
 
@@ -26,9 +26,7 @@
 3. Inspect `git status -sb`, `git diff` and `git diff --cached` in each affected repository. At handoff, `src/action/locomotion.rs` and `src/nav/astar.rs` had unrelated unstaged formatting changes; `../litmus-mods/eula=true` was untracked. Preserve them and any newer user changes.
 4. The disposable test servers were stopped. Do not assume the existing dev server is disposable or has the new mod. Use a separate server directory, world, socket, SHM path and temporary token. A Gradle working-directory override alone previously failed to isolate the world. For lifecycle tests start from the [two-bot fixture](docs/stage_3_4.md#repeatable-two-bot-smoke-test), not the swim pools. Do not run the engine and preview against the same server simultaneously.
 
-**Copyable opening prompt:**
-
-> Plan Stage 4 only. Read the workspace and repository AGENTS.md, litmus-engine/HANDOFF.md and docs/stage_3_5_5.md. Inspect the current manager, actor and gateway interfaces. Propose a minimal local scripted controller and typed commands, observations and results to demonstrate start, redirection, interruption and cancellation without an LLM. Keep the external wire contract separate and wait for design approval. Preserve unrelated changes.
+For local controller work, additionally check the sibling `litmus-proto` includes `482b9f7`. Use `--controller-socket` with `LITMUS_CONTROL_TOKEN` distinct from the Minecraft token. Leave the flag out for the original engine-only CLI.
 
 ## What we're building and why
 
@@ -46,13 +44,13 @@ The goal is autonomous Minecraft bots that act on **their own observations**, no
 
 - `litmus-engine/` (this repo): Rust perception, navigation, operations, reflexes, IPC client, previewer, and Stage 3.1–3.3 multi-bot engine host (`src/engine/`, `src/main.rs`). Stage 3.4 adds `examples/engine_bench.rs`, `--diagnostics` and `tests/live_engine.rs`.
 - `../litmus-mods/`: Java Minecraft server integration (`litmus-server`, Fabric/Carpet, Gradle). Read its `AGENTS.md` before changes. Preserve unrelated files.
-- `../litmus-proto/`: canonical shared Protobuf schema, currently `litmus/server/v1/server.proto`. No Go↔engine behavior transport yet. Do not edit generated bindings. The Java server protocol and a future controller protocol are different boundaries.
+- `../litmus-proto/`: canonical shared Protobuf schemas: `litmus/server/v1/server.proto` (Java↔Rust) and `litmus/engine/v1/engine.proto` (Go↔Rust). Do not edit generated bindings.
 - Workspace references: `../architecture_plan.md`, `../architecture_plan_plain.md`, `../rust_vision_nav_design.md`. Older proposals mention `litmus-rust`, Tokio or features not yet built. Use the current checkout and the decisions below over older aspirational descriptions.
 - Workspace rules include: announce scope and verification before work; obtain approval for substantial new designs; no subagents or worktrees. Keep local commits focused (≤7 files each), with tests and docs, inspect both diffs before committing, and do a separate self-review. No push, history rewrite or new production dependency without authorization. Check the actual instructions for the full rules.
 
 ## Reproduce the baseline
 
-From `litmus-engine/`, use Rust with edition 2024 support, Cargo, `protoc`, and a Unix environment for UDS. `build.rs` defaults to the **sibling** `../litmus-proto`, not `./proto`. The latter was an uninitialized submodule here. If needed, set `LITMUS_PROTO_DIR` to a schema root containing `litmus/server/v1/server.proto` (e.g. an initialized `proto/`). No real tokens in code, commands saved to history, or commits.
+From `litmus-engine/`, use Rust with edition 2024 support, Cargo, `protoc`, and a Unix environment for UDS. `build.rs` defaults to the **sibling** `../litmus-proto`, not `./proto`. The submodule pin also includes both schemas. If needed, set `LITMUS_PROTO_DIR` to a schema root containing `litmus/server/v1/server.proto` (e.g. an initialized `proto/`). No real tokens in code, commands saved to history, or commits.
 
 ```sh
 cargo test --locked --all-targets
@@ -104,7 +102,7 @@ Important defaults: `PathFollower::walking_profile` and `MoveToRequest::walking`
 
 ### Stage 4 — Controller interface
 
-Start with a local scripted controller and typed command/result boundary. Add observation summaries, progress, relevant-change watches and reliable interruption delivery. Prove a controller can start, redirect and cancel movement while the engine stays responsive without an LLM. Agree the external wire contract separately; a future `litmus/engine/v1` schema belongs in `litmus-proto`, distinct from Java↔Rust. No Go service or external controller protocol was implemented in Stage 1.
+Go Stage 1 exposes existing bot lifecycle, personal observations, progress, Wait, LookAt, Scan, MoveTo, cancellation and live notifications through `../litmus-control`. `src/controller/` authenticates one controller on a separate UDS, dispatches to the existing manager and gateway, and projects snapshots on the owning worker. This stage assumes healthy local connections; no notification replay, watches, LLM or recovery protocol. The Go controller is a client of Rust, never a second client of Minecraft.
 
 ### Stage 5 — Semantic perception (deliberately deferred)
 
