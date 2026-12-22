@@ -165,9 +165,10 @@ pub fn dispatch(
             if res.bot_id != id || !res.removed {
                 return Err(error("upstream", "despawn not confirmed"));
             }
+            // The server has removed the bot even if retiring its worker fails.
+            names.remove(&id);
             mgr.remove_bot(h.bot_id)
                 .map_err(|e| error("upstream", format!("retire actor: {e:?}")))?;
-            names.remove(&id);
             Ok(ok)
         }
         Call::RespawnBot(t) => {
