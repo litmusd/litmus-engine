@@ -167,6 +167,56 @@ fn config_validation_and_least_loaded_assignment() {
 }
 
 #[test]
+fn inspect_tracks_current_and_last_execution_only_for_this_actor() {
+    let (mut mgr, _actions, _events, _) = setup(2);
+    let id = BotId(5);
+    let handle = mgr.add_bot(id).unwrap();
+    let snapshot = |mgr: &BotManager| {
+        mgr.inspect(id, |h, a, last| {
+            (
+                h,
+                a.observation().map(|o| o.server_tick),
+                a.active_execution(),
+                last,
+            )
+        })
+        .unwrap()
+    };
+    assert_eq!(snapshot(&mgr), (handle, None, None, None));
+    mgr.router()
+        .route_state(state_input(5, 1, Advancement::Realtime));
+    mgr.sync();
+    let CommandReply::Started {
+        execution_id,
+        control_epoch,
+    } = mgr
+        .send_command(BotCommand::Start {
+            handle,
+            epoch: mgr.query_epoch(id).unwrap(),
+            request: wait_req(10),
+        })
+        .unwrap()
+    else {
+        panic!("not started")
+    };
+    assert_eq!(snapshot(&mgr), (handle, Some(1), Some(execution_id), None));
+    mgr.send_command(BotCommand::Cancel {
+        handle,
+        epoch: control_epoch,
+        execution_id,
+    })
+    .unwrap();
+    mgr.router()
+        .route_state(state_input(5, 2, Advancement::Realtime));
+    mgr.sync();
+    assert_eq!(snapshot(&mgr).3.unwrap().status, OperationStatus::Cancelled);
+    mgr.remove_bot(id).unwrap();
+    let next = mgr.add_bot(id).unwrap();
+    assert_ne!(handle, next);
+    assert_eq!(snapshot(&mgr), (next, None, None, None));
+}
+
+#[test]
 fn multi_worker_replay_matches_direct_actor_per_bot() {
     for workers in [1, 4] {
         let (mut mgr, actions_rx, events_rx, world) = setup(workers);

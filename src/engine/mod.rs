@@ -356,6 +356,24 @@ impl BotManager {
         rx.recv().map_err(|_| RespawnError::Shutdown)?
     }
 
+    /// Project a small, owned snapshot on the owning worker. The callback must
+    /// not block, do I/O or re-enter the manager. No actor references escape.
+    pub fn inspect<T: Send + 'static>(
+        &self,
+        bot_id: BotId,
+        project: impl FnOnce(BotHandle, &BotActor, Option<OperationResult>) -> T + Send + 'static,
+    ) -> Result<T, CommandError> {
+        let idx = self.worker_for(bot_id).ok_or(CommandError::UnknownBot)?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        let read = Box::new(move |handle, actor: &BotActor, last| {
+            let _ = tx.send(project(handle, actor, last));
+        });
+        if !self.inboxes[idx].push_cmd(WorkerCmd::Inspect { bot_id, read }) {
+            return Err(CommandError::Shutdown);
+        }
+        rx.recv().map_err(|_| CommandError::Shutdown)
+    }
+
     pub fn query_epoch(&self, bot_id: BotId) -> Result<ControlEpoch, CommandError> {
         if self.stopped {
             return Err(CommandError::Shutdown);

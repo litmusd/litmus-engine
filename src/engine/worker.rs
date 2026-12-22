@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use crate::control::BotActionBuilder;
 use crate::ipc::proto::v1::BotEventBatch;
-use crate::runtime::{BotActor, BotId, ControlEpoch, RuntimeOutput};
+use crate::runtime::{BotActor, BotId, ControlEpoch, OperationResult, RuntimeOutput};
+
+type Inspect = Box<dyn FnOnce(BotHandle, &BotActor, Option<OperationResult>) + Send>;
 
 use super::{
     ActionOutput, BotCommand, BotHandle, CommandError, CommandReply, EngineEvent, RespawnError,
@@ -33,6 +35,10 @@ pub(super) enum WorkerCmd {
         handle: BotHandle,
         epoch: ControlEpoch,
         reply: SyncSender<Result<(), RespawnError>>,
+    },
+    Inspect {
+        bot_id: BotId,
+        read: Inspect,
     },
     QueryEpoch {
         bot_id: BotId,
@@ -234,6 +240,7 @@ fn coalesce_state(old: &mut StateInput, mut new: StateInput) {
 struct BotEntry {
     actor_gen: u64,
     actor: BotActor,
+    last_result: Option<OperationResult>,
 }
 
 enum WorkItem {
@@ -366,6 +373,7 @@ impl<W: WorldProvider> Worker<W> {
                     BotEntry {
                         actor_gen,
                         actor: BotActor::new(bot_id),
+                        last_result: None,
                     },
                 );
             }
@@ -386,6 +394,7 @@ impl<W: WorldProvider> Worker<W> {
             WorkerCmd::Reset { bot_id } => {
                 if let Some(entry) = self.bots.get_mut(&bot_id) {
                     let output = entry.actor.reset();
+                    entry.last_result = output.result;
                     emit_output(
                         &self.actions_tx,
                         &self.events_tx,
@@ -406,6 +415,18 @@ impl<W: WorldProvider> Worker<W> {
                 reply,
             } => {
                 let _ = reply.send(self.request_respawn(handle, epoch));
+            }
+            WorkerCmd::Inspect { bot_id, read } => {
+                if let Some(entry) = self.bots.get(&bot_id) {
+                    read(
+                        BotHandle {
+                            bot_id,
+                            actor_gen: entry.actor_gen,
+                        },
+                        &entry.actor,
+                        entry.last_result,
+                    );
+                }
             }
             WorkerCmd::QueryEpoch { bot_id, reply } => {
                 let res = self
@@ -472,6 +493,7 @@ impl<W: WorldProvider> Worker<W> {
                     .actor
                     .cancel_operation(epoch, execution_id)
                     .map_err(CommandError::Cancel)?;
+                entry.last_result = output.result;
                 let control_epoch = entry.actor.control_epoch();
                 emit_output(
                     &self.actions_tx,
@@ -488,6 +510,7 @@ impl<W: WorldProvider> Worker<W> {
                     .actor
                     .abort_control_epoch(epoch)
                     .map_err(CommandError::Abort)?;
+                entry.last_result = output.result.or(entry.last_result);
                 let control_epoch = entry.actor.control_epoch();
                 emit_output(
                     &self.actions_tx,
@@ -512,6 +535,7 @@ impl<W: WorldProvider> Worker<W> {
         let output = self
             .world
             .tick_actor(&mut entry.actor, state.state, state.advancement);
+        entry.last_result = output.result.or(entry.last_result);
         emit_output(
             &self.actions_tx,
             &self.events_tx,
