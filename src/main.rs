@@ -112,7 +112,7 @@ fn print_usage() {
          Options:\n\
            --socket <path>          Unix domain socket of litmus-server (required)\n\
            --token <token>          Auth token (or set LITMUS_AUTH_TOKEN)\n\
-           --controller-socket <p>  Listen for Go (requires LITMUS_CONTROL_TOKEN)\n\
+           --controller-socket <p>  Listen for Go (requires LITMUS_CONTROLLER_TOKEN)\n\
            --workers <n>            CPU worker threads (default: 4)\n\
            --chunk-radius <n>       Subscribed chunk radius (default: 4)\n\
            --entity-radius <f>      Subscribed entity radius in blocks (default: 64.0)\n\

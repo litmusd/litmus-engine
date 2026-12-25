@@ -59,10 +59,10 @@ impl Events {
 }
 
 pub(super) fn listen(path: &Path) -> io::Result<Listener> {
-    let token = std::env::var("LITMUS_CONTROL_TOKEN")
+    let token = std::env::var("LITMUS_CONTROLLER_TOKEN")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| io::Error::other("set LITMUS_CONTROL_TOKEN for --controller-socket"))?;
+        .ok_or_else(|| io::Error::other("set LITMUS_CONTROLLER_TOKEN for --controller-socket"))?;
     let socket = UnixListener::bind(path)?;
     fs::set_permissions(path, Permissions::from_mode(0o600))?;
     let (tx, requests) = mpsc::sync_channel(32);

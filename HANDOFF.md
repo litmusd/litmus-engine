@@ -1,6 +1,6 @@
 # Litmus bot behavior — engineering handoff
 
-**The Go Stage 1 controller API is implemented.** It replaces the proposed Rust-only scripted controller milestone. See [Stage 4 — controller interface](#stage-4--controller-interface), `../litmus-control/README.md` for setup and `../litmus-control/docs/stage_1.md` for two live HTTP acceptance runs. L1/L2 reasoning is still future work.
+**The Go Stage 1 controller API is implemented.** It replaces the proposed Rust-only scripted controller milestone. See [Stage 4 — controller interface](#stage-4--controller-interface), `../litmus-controller/README.md` for setup and `../litmus-controller/docs/stage_1.md` for two live HTTP acceptance runs. L1/L2 reasoning is still future work.
 
 | Status | Where to start |
 | --- | --- |
@@ -26,7 +26,7 @@
 3. Inspect `git status -sb`, `git diff` and `git diff --cached` in each affected repository. At handoff, `src/action/locomotion.rs` and `src/nav/astar.rs` had unrelated unstaged formatting changes; `../litmus-mods/eula=true` was untracked. Preserve them and any newer user changes.
 4. The disposable test servers were stopped. Do not assume the existing dev server is disposable or has the new mod. Use a separate server directory, world, socket, SHM path and temporary token. A Gradle working-directory override alone previously failed to isolate the world. For lifecycle tests start from the [two-bot fixture](docs/stage_3_4.md#repeatable-two-bot-smoke-test), not the swim pools. Do not run the engine and preview against the same server simultaneously.
 
-For local controller work, additionally check the sibling `litmus-proto` includes `482b9f7`. Use `--controller-socket` with `LITMUS_CONTROL_TOKEN` distinct from the Minecraft token. Leave the flag out for the original engine-only CLI.
+For local controller work, additionally check the sibling `litmus-proto` includes `482b9f7`. Use `--controller-socket` with `LITMUS_CONTROLLER_TOKEN` distinct from the Minecraft token. Leave the flag out for the original engine-only CLI.
 
 ## What we're building and why
 
@@ -102,7 +102,7 @@ Important defaults: `PathFollower::walking_profile` and `MoveToRequest::walking`
 
 ### Stage 4 — Controller interface
 
-Go Stage 1 exposes existing bot lifecycle, personal observations, progress, Wait, LookAt, Scan, MoveTo, cancellation and live notifications through `../litmus-control`. `src/controller/` authenticates one controller on a separate UDS, dispatches to the existing manager and gateway, and projects snapshots on the owning worker. This stage assumes healthy local connections; no notification replay, watches, LLM or recovery protocol. The Go controller is a client of Rust, never a second client of Minecraft.
+Go Stage 1 exposes existing bot lifecycle, personal observations, progress, Wait, LookAt, Scan, MoveTo, cancellation and live notifications through `../litmus-controller`. `src/controller/` authenticates one controller on a separate UDS, dispatches to the existing manager and gateway, and projects snapshots on the owning worker. This stage assumes healthy local connections; no notification replay, watches, LLM or recovery protocol. The Go controller is a client of Rust, never a second client of Minecraft.
 
 ### Stage 5 — Semantic perception (deliberately deferred)
 
