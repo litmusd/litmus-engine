@@ -2,6 +2,15 @@ use super::*;
 use litmus_engine::runtime::OperationRequest;
 
 #[test]
+fn reads_public_info_fixture() {
+    let (mut client, mut server) = UnixStream::pair().unwrap();
+    client.write_all(&[4, 0, 0, 0, 8, 42, 0x1a, 0]).unwrap();
+    let req = read_request(&mut server).unwrap();
+    assert_eq!(req.request_id, 42);
+    assert!(matches!(req.call, Some(Call::GetEngineInfo(_))));
+}
+
+#[test]
 fn rejects_wrong_token_before_dispatch() {
     let (mut client, server) = UnixStream::pair().unwrap();
     let (tx, rx) = mpsc::sync_channel(1);

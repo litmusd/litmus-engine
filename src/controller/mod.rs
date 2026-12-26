@@ -1,9 +1,7 @@
 //! One local controller. Socket threads never own actors or block the event drain.
 mod api;
 mod view;
-mod pb {
-    include!(concat!(env!("OUT_DIR"), "/litmus.engine.v1.rs"));
-}
+use litmus_engine::engine_v1 as pb;
 
 use super::CliArgs;
 use litmus_engine::engine::{BotManager, DisconnectReason, EngineEvent, Gateway};

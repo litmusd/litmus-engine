@@ -15,6 +15,14 @@ use litmus_engine::ipc::{
 use litmus_engine::vision::{ShmArenaDescriptor, ShmSectionRef};
 
 #[test]
+fn matches_public_server_list_fixture() {
+    let mut bytes = Vec::new();
+    let request = Frame::request(MessageType::BotList, 42, v1::BotListRequest {}.encode_to_vec());
+    write_frame(&mut bytes, &request).unwrap();
+    assert_eq!(bytes, [0, 0, 0, 0, 0x12, 0, 0, 1, 42, 0, 0, 0]);
+}
+
+#[test]
 fn frame_codec_matches_12_byte_le_wire_layout_and_validates_errors() {
     let frame = Frame::request(MessageType::AuthReq, 42, vec![1, 2, 3, 4]);
     let mut buf = Vec::new();
