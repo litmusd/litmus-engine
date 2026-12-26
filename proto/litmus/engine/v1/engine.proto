@@ -1,0 +1,129 @@
+syntax = "proto3";
+package litmus.engine.v1;
+
+// One local controller. Frames: u32 little-endian length, then <= 1 MiB of
+// Request (client -> engine) or Response (engine -> client). Authenticate first.
+message Request {
+  uint64 request_id = 1; // nonzero; echoed in replies
+  oneof call {
+    string authenticate = 2;
+    Empty get_engine_info = 3;
+    Empty list_bots = 4;
+    uint32 get_bot = 5;
+    Spawn spawn_bot = 6;
+    Target despawn_bot = 7;
+    Target respawn_bot = 8;
+    uint32 get_observation = 9;
+    Start start_operation = 10;
+    Cancel cancel_operation = 11;
+  }
+}
+message Empty {}
+message Response {
+  uint64 request_id = 1; // zero only for unsolicited live events
+  oneof body {
+    Empty ok = 2;
+    Error error = 3;
+    EngineInfo info = 4;
+    BotList list = 5;
+    Bot bot = 6;
+    Observation observation = 7;
+    uint64 started = 8; // actor-local execution ID
+    Event event = 9;
+  }
+}
+message Error {
+  string code = 1; // invalid, unauthorized, not_found, conflict, rejected, upstream
+  string message = 2;
+}
+message EngineInfo {
+  string version = 1;
+  uint32 workers = 2;
+  uint32 bot_count = 3;
+  repeated string capabilities = 4;
+}
+message Point { double x = 1; double y = 2; double z = 3; }
+message Spawn {
+  string name = 1;
+  Point position = 2;
+  string dimension = 3; // empty = minecraft:overworld
+  float yaw = 4;
+  float pitch = 5;
+}
+// Echo the target from GetBot. No authority to reset or override a reflex.
+message Target {
+  uint32 bot_id = 1;
+  uint64 actor_gen = 2;
+  uint64 control_epoch = 3;
+}
+message Start {
+  Target target = 1;
+  oneof operation {
+    uint32 wait_ticks = 2;
+    Point look_at = 3;
+    string scan = 4; // horizon, ground, surroundings
+    MoveTo move_to = 5;
+  }
+}
+message MoveTo { int32 x = 1; int32 y = 2; int32 z = 3; bool allow_water = 4; }
+message Cancel { Target target = 1; uint64 execution_id = 2; }
+message BotList { repeated Bot bots = 1; }
+message Bot {
+  Target target = 1;
+  string name = 2;
+  bool observed = 3; // alive is unknown until first observation
+  bool alive = 4;
+  uint64 server_tick = 5;
+  string active_reflex = 6;
+  bool navigation_blocked = 7;
+  Progress current_operation = 8;
+  Event last_result = 9; // most recent terminal operation only
+}
+message Progress {
+  uint64 execution_id = 1;
+  string type = 2;
+  optional uint64 remaining_ticks = 3;
+  optional uint32 completed_steps = 4;
+  optional uint32 replans = 5;
+  optional uint32 total_steps = 6;
+  optional float error_deg = 7;
+  string phase = 8;
+}
+message Sighting {
+  int32 id = 1;
+  Point position = 2;
+  uint64 source_tick = 3;
+  uint64 observed_tick = 4;
+  string entity_type = 5; // available for current visibility
+}
+message Observation {
+  Target target = 1;
+  uint64 server_tick = 2;
+  string dimension = 3;
+  Point position = 4;
+  float yaw = 5;
+  float pitch = 6;
+  float health = 7;
+  uint32 food = 8;
+  int32 air = 9;
+  bool alive = 10;
+  bool in_water = 11;
+  bool in_lava = 12;
+  repeated Sighting visible_entities = 13;
+  string active_reflex = 14;
+  bool navigation_blocked = 15;
+}
+message Event {
+  string type = 1; // operation.finished, operation.interrupted, reflex.started, reflex.finished
+  uint32 bot_id = 2;
+  uint64 execution_id = 3; // absent for reflex notifications
+  string status = 4;
+  string reason = 5;
+  uint64 server_tick = 6;
+  ScanSummary scan_summary = 7;
+}
+message ScanSummary {
+  uint32 viewpoints_completed = 1;
+  repeated Sighting entities_seen = 2;
+  bool truncated = 3;
+}
