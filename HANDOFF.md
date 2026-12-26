@@ -21,12 +21,12 @@
 
 ## Start here in a new harness
 
-1. Open the **same workspace checkout** if possible: `/home/potato/Projects/litmus`. Read `../AGENTS.md` from this repository and any applicable repository instructions. Work in `litmus-engine` for L3. This handoff is a snapshot, not a request to implement every remaining stage at once.
-2. Check both repositories. From `litmus-engine`, check `git merge-base --is-ancestor 4897da6 HEAD` and `git -C ../litmus-mods merge-base --is-ancestor 3e67303 HEAD` for the 3.5.5 code and regressions. If either fails, verify the checkout before testing. Use the updated server for managed-player freeze and held lava lift. No schema change was needed.
-3. Inspect `git status -sb`, `git diff` and `git diff --cached` in each affected repository. At handoff, `src/action/locomotion.rs` and `src/nav/astar.rs` had unrelated unstaged formatting changes; `../litmus-mods/eula=true` was untracked. Preserve them and any newer user changes.
+1. Read [standalone setup](README.md) and applicable repository instructions. This handoff is historical context, not a request to implement every remaining stage at once.
+2. For live Stage 3.5.5 regressions use engine `4897da6` and server `3e67303` or later (managed-player freeze and held lava lift). No server checkout is needed for offline tests.
+3. Inspect `git status -sb`, `git diff` and `git diff --cached` in each affected repository. Preserve unrelated changes.
 4. The disposable test servers were stopped. Do not assume the existing dev server is disposable or has the new mod. Use a separate server directory, world, socket, SHM path and temporary token. A Gradle working-directory override alone previously failed to isolate the world. For lifecycle tests start from the [two-bot fixture](docs/stage_3_4.md#repeatable-two-bot-smoke-test), not the swim pools. Do not run the engine and preview against the same server simultaneously.
 
-For local controller work, additionally check the sibling `litmus-proto` includes `482b9f7`. Use `--controller-socket` with `LITMUS_CONTROLLER_TOKEN` distinct from the Minecraft token. Leave the flag out for the original engine-only CLI.
+For local controller work see [Engine v1](docs/protocol.md). Use `--controller-socket` with `LITMUS_CONTROLLER_TOKEN` distinct from the Minecraft token. Leave the flag out for the original engine-only CLI.
 
 ## What we're building and why
 
@@ -43,14 +43,13 @@ The goal is autonomous Minecraft bots that act on **their own observations**, no
 ### Repositories and workflow
 
 - `litmus-engine/` (this repo): Rust perception, navigation, operations, reflexes, IPC client, previewer, and Stage 3.1–3.3 multi-bot engine host (`src/engine/`, `src/main.rs`). Stage 3.4 adds `examples/engine_bench.rs`, `--diagnostics` and `tests/live_engine.rs`.
-- `../litmus-mods/`: Java Minecraft server integration (`litmus-server`, Fabric/Carpet, Gradle). Read its `AGENTS.md` before changes. Preserve unrelated files.
-- `../litmus-proto/`: canonical shared Protobuf schemas: `litmus/server/v1/server.proto` (Java↔Rust) and `litmus/engine/v1/engine.proto` (Go↔Rust). Do not edit generated bindings.
-- Workspace references: `../architecture_plan.md`, `../architecture_plan_plain.md`, `../rust_vision_nav_design.md`. Older proposals mention `litmus-rust`, Tokio or features not yet built. Use the current checkout and the decisions below over older aspirational descriptions.
+- `litmus-server`: optional Java Minecraft integration (Fabric/Carpet, Gradle). Read its `AGENTS.md` before changes.
+- [Local schemas](proto/README.md): this project consumes Server v1 and owns Engine v1. Do not edit generated bindings.
 - Workspace rules include: announce scope and verification before work; obtain approval for substantial new designs; no subagents or worktrees. Keep local commits focused (≤7 files each), with tests and docs, inspect both diffs before committing, and do a separate self-review. No push, history rewrite or new production dependency without authorization. Check the actual instructions for the full rules.
 
 ## Reproduce the baseline
 
-From `litmus-engine/`, use Rust with edition 2024 support, Cargo, `protoc`, and a Unix environment for UDS. `build.rs` defaults to the **sibling** `../litmus-proto`, not `./proto`. The submodule pin also includes both schemas. If needed, set `LITMUS_PROTO_DIR` to a schema root containing `litmus/server/v1/server.proto` (e.g. an initialized `proto/`). No real tokens in code, commands saved to history, or commits.
+From `litmus-engine/`, use Rust with edition 2024 support, Cargo, `protoc`, and a Unix environment for UDS. `build.rs` uses only `./proto`. No real tokens in code, commands saved to history, or commits.
 
 ```sh
 cargo test --locked --all-targets
